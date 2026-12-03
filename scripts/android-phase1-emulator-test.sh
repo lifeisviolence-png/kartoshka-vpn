@@ -110,6 +110,15 @@ wait_health_probe_start() {
   return 1
 }
 
+wait_health_probe_ok() {
+  local limit="${1:-20}"
+  for _ in $(seq 1 "$limit"); do
+    if logcat_has 'health probe ok endpoint='; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
 wait_tunnel() {
   local limit="${1:-120}"
   for _ in $(seq 1 "$limit"); do
@@ -435,7 +444,11 @@ if ! wait_health_probe_start 30; then
   exit 1
 fi
 assert_no_tcp_listeners 'during-health-check'
-timeout 30 adb logcat -d -s KPV_PHASE1:* | grep -q 'health probe ok endpoint='
+if ! wait_health_probe_ok 20; then
+  echo 'ERROR: health probe did not return 204 through the Unix socket'
+  timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
+  exit 1
+fi
 echo 'HEALTH_UNIX_SOCKET_OK'
 
 echo '--- notification ---'

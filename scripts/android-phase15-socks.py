@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Minimal SOCKS5 CONNECT server for the Android Phase 1.5 DNS test.
+"""Minimal SOCKS5 CONNECT server for the Android Phase 1.5/1.6 test stand.
 
 It accepts only CONNECT, logs every destination as `CONNECT host:port` and
-relays bytes. The log is the proof that the built-in DoH client reached the
-resolver through the proxy outbound rather than through the host network.
+relays bytes. The log proves that the built-in DoH client and the health probe
+reached the host through the proxy outbound rather than through the host
+network. `--dns-reply` and `--health-reply` fake only the test stand answers;
+they are not an application code path and do not open any port on the device.
 """
 import argparse
 import socket
@@ -60,9 +62,9 @@ def relay(source, destination):
 
 
 def answer_dns(conn):
-    """Answer a TCP DNS query locally so the health probe does not depend on
-    outbound port 53 being allowed by the CI network. The DoH test still uses a
-    real CONNECT to 1.1.1.1:443; this only proves the loopback SOCKS path."""
+    """Answer a TCP DNS query locally so the test does not depend on outbound
+    port 53 being allowed by the CI network. The DoH test still uses a real
+    CONNECT to 1.1.1.1:443; this only proves the host-side SOCKS path."""
     length = struct.unpack("!H", recv_exact(conn, 2))[0]
     query = bytearray(recv_exact(conn, length))
     if len(query) < 12:

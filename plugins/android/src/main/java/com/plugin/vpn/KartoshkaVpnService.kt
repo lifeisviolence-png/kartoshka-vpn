@@ -318,16 +318,13 @@ class KartoshkaVpnService : VpnService() {
                 startFromSaved()
             }
         }
-        // A normal UI start stays NOT_STICKY: a process kill must not silently
-        // reconnect a VPN the user did not mark as always-on. When Android's
-        // always-on setting names this package, the user explicitly asked the
-        // system to keep the tunnel; START_STICKY lets ActivityManager recreate
-        // the service after a kill and the null-intent path reloads the saved
-        // Keystore bundle. Force-stop still disables this, as Android requires.
         // Always ask for a sticky restart: the null-intent path above is the
         // guard that refuses to reconnect when always-on is off. Returning
         // NOT_STICKY here would make a later always-on setting ineffective
-        // until the next manual start.
+        // until the next manual start. A normal manual connection therefore
+        // may be recreated once after a kill, but it immediately stops without
+        // establishing a tunnel because alwaysOnDesired is false. Force-stop
+        // still disables restarts, as Android requires.
         return START_STICKY
     }
 

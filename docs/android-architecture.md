@@ -434,19 +434,33 @@ service и туннель. UI получает `notificationsGranted=false`, п�
 согласия; это проверяется вторым probe-VpnService в CI.
 
 Always-on VPN — механизм Android, но приложение обязано не мешать системе
-перезапустить службу. Если системная настройка `always_on_vpn_app` указывает на
-`ru.kartoshka.vpn`, `onStartCommand()` возвращает `START_STICKY`; после
-убийства процесса ActivityManager может пересоздать службу, она получает
-null-intent, загружает конфиг из Android Keystore и снова поднимает TUN. Если
-always-on выключен, возвращается `START_NOT_STICKY`: обычное подключение не
-должно молча восстанавливаться после kill. `force-stop` по-прежнему
-запрещает перезапуск — это поведение платформы, а не приложения.
+перезапустить службу. Читать `Settings.Secure.ALWAYS_ON_VPN_APP` нельзя: это
+`@hide`-ключ, а на Android 12+ обращение из стороннего приложения даёт
+`SecurityException` (подтверждено логом CI). Публичный
+`VpnService.isAlwaysOn()` тоже нельзя использовать до `establish()`: пока
+`VpnManager` не знает owner UID, метод возвращает false. Поэтому служба хранит
+persisted-флаг `always_on_desired` в `SharedPreferences` (`kpv_service` /
+`always_on_desired`), выставляет его при явном подключении и подтверждает
+`VpnService.isAlwaysOn()` после `establish()` и в watchdog каждые 15 с
+(`always-on confirmed=true/false`). Явная остановка и `onRevoke` очищают флаг.
 
-`onBind()` явно логирует действие и вызывает `super.onBind()`, поэтому
-системная привязка `android.net.VpnService` обрабатывается базовым
-`VpnService`. CI ждёт не менее 120 с после `kill -9` и после `am crash` (без
+`onStartCommand()` всегда возвращает `START_STICKY`; null-intent после kill
+проверяет persisted-флаг. Если always-on включён, служба загружает конфиг из
+Android Keystore и снова поднимает TUN. Если флаг снят, служба пишет
+`onStartCommand action=null alwaysOn=false`, не создаёт туннель и вызывает
+`stopSelf()`; обычное подключение не восстанавливается молча. `force-stop`
+по-прежнему запрещает перезапуск — это поведение платформы, а не приложения.
+
+`onBind()` логирует действие и вызывает `super.onBind()`, поэтому системная
+привязка `android.net.VpnService` обрабатывается базовым `VpnService`. Если
+система привязывается с `android.net.VpnService`, persisted-флаг включён,
+туннель ещё не запущен и служба не останавливается, `onBind()` сам поднимает
+always-on-туннель из сохранённого конфига (`onBind starting always-on tunnel`).
+Это закрывает случай, когда после kill приходит rebind без нового
+`onStartCommand`. CI ждёт не менее 120 с после `kill -9` и после `am crash` (без
 `force-stop`), проверяет новый PID, `dumpsys vpn`, строки
-`onStartCommand action=null alwaysOn=true`, `onBind action=android.net.VpnService`
+`onStartCommand action=null alwaysOn=true` или
+`onBind starting always-on tunnel`, `onBind action=android.net.VpnService`
 и `tunnel started fd=`. Если перезапуск не произойдёт, тест падает, а не
 печатает «ограничение платформы» без доказательства.
 
