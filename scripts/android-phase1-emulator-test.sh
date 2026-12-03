@@ -592,26 +592,32 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- network change: airplane mode off/on ---'
   ensure_started "$DNS_CONFIG"
+  # Clear before the outage so the fast-check logs emitted while the network
+  # comes back are still in the buffer when the recovery is measured.
   logcat_clear
   if timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; then
     echo 'airplane mode enabled'
     sleep 12
+    NET_START=$(date +%s)
     timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
   else
     echo 'airplane-mode command unavailable; using svc wifi'
     timeout 30 adb shell svc wifi disable >/dev/null 2>&1 || true
     sleep 12
+    NET_START=$(date +%s)
     timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
   fi
   # Measure from the moment the network is restored, not from the start of the
-  # deliberate 12-second outage.
-  logcat_clear
-  NET_START=$(date +%s)
+  # deliberate 12-second outage. The probe is a TCP connect through tun0 to the
+  # host HTTP server: it proves traffic recovery without waiting for an
+  # ActivityManager start or for the host's own internet access.
   RECOVERED=0
   for _ in $(seq 1 25); do
-    timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action dns >/dev/null 2>&1 || true
+    if timeout 8 adb shell 'nc -w 2 10.0.2.2 8080 </dev/null' >/dev/null 2>&1; then
+      RECOVERED=1
+      break
+    fi
     sleep 1
-    if probe_log_has 'PROBE_DNS_OK.*rcode=0.*answers=[1-9]'; then RECOVERED=1; break; fi
   done
   NET_END=$(date +%s)
   NETWORK_SECONDS=$((NET_END - NET_START))
@@ -624,6 +630,20 @@ if [ "$MODE" = "full" ]; then
   if ! logcat_has 'fast health checks started'; then
     echo 'ERROR: a network change did not start the fast health-check series'
     timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -80
+    exit 1
+  fi
+  # TCP recovery is the primary measurement; this second check proves the
+  # DNS path through dns-out still works after the network change.
+  logcat_clear
+  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action dns >/dev/null 2>&1 || true
+  DNS_RECOVERED=0
+  for _ in $(seq 1 30); do
+    if probe_log_has 'PROBE_DNS_OK.*rcode=0.*answers=[1-9]'; then DNS_RECOVERED=1; break; fi
+    sleep 1
+  done
+  if [ "$DNS_RECOVERED" != 1 ]; then
+    echo 'ERROR: DNS through dns-out did not recover after the network change'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -100
     exit 1
   fi
   if logcat_has 'core restarted'; then
