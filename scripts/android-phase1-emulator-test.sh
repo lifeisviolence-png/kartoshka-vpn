@@ -952,9 +952,14 @@ EOF
       if service_running && logcat_has 'tunnel started fd='; then
         elapsed=$(( $(date +%s) - start ))
         echo "ALWAYS_ON_${label}_SECONDS=$elapsed"
+        # AOSP Vpn.startAlwaysOnVpn() starts the service with the explicit
+        # action android.net.VpnService; a sticky restart after a kill uses a
+        # null intent. Both must take the always-on path, and establish() also
+        # binds the service, which exercises onBind.
         if ! logcat_has 'onStartCommand action=null alwaysOn=true' &&
+          ! logcat_has 'onStartCommand action=android.net.VpnService alwaysOn=true' &&
           ! logcat_has 'onBind starting always-on tunnel'; then
-          echo "ERROR: $label restart used neither the null-intent nor the onBind always-on path"
+          echo "ERROR: $label restart used none of the always-on start paths"
           return 1
         fi
         if ! logcat_has 'onBind action=android.net.VpnService'; then

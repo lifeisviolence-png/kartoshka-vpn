@@ -316,7 +316,9 @@ class KartoshkaVpnService : VpnService() {
                     Log.i(TAG, "null-intent start ignored: tunnel already running")
                     return START_STICKY
                 }
-                // Always-on VPN starts the service with a null intent. This is
+                // Always-on VPN starts the service either with a null intent
+                // (sticky restart) or with the system action
+                // android.net.VpnService (AOSP Vpn.startAlwaysOnVpn). This is
                 // not an automatic start from the UI: the user enabled it in
                 // Android settings, and it reconnects only to the last bundle.
                 startForegroundNotification("Подключение…", null)
