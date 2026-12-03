@@ -387,6 +387,13 @@ geodata в APK, либо отклонить с понятной ошибкой �
 Цель — вернуть трафик за 10–15 с на эмуляторе; фактическое время печатается в
 CI как `NETWORK_RECOVERY_SECONDS`.
 
+CI отдельно проверяет сам механизм двух неудач: при выключенном локальном
+SOCKS-сервере после возврата сети печатаются `NETWORK_FAST_CHECKS_OK`,
+`fast health failed twice; restarting core`, `restarting core (network)`,
+`core restarted`, `NETWORK_FAST_TWO_FAILURES_OK`, `NETWORK_FAST_RESTART_OK`;
+после восстановления сервера — `health probe recovered`. Это проверка
+перезапуска с пересозданием TUN, а не только факта «трафик пошёл».
+
 Health-inbound `health-in` — HTTP-прокси на Unix-domain сокете
 `files/health.sock`, который Xray создаёт с правами `0600`; TCP-порт не
 выделяется и не слушается. Правило `health-in -> proxy` (или
@@ -399,6 +406,12 @@ Health-inbound `health-in` — HTTP-прокси на Unix-domain сокете
 30 с с джиттером ±3 с. После трёх неудач подряд в обычном режиме вызывается
 `restartCore("health")`. Если активной сети нет (авиарежим), неудачи не
 считаются: ждём network callback, а не сжигаем бюджет перезапуска.
+
+CI отдельно подтверждает оба адреса: `HEALTH_ENDPOINT_OK endpoint=
+connectivitycheck.gstatic.com`, `HEALTH_ENDPOINT_OK endpoint=
+clients3.google.com` и итог `HEALTH_ENDPOINTS_OK`. Если один адрес недоступен,
+health остаётся живым по второму, а тест печатает `HEALTH_ENDPOINTS_PARTIAL`,
+а не выдаёт один endpoint за два.
 
 CI проверяет, что у UID приложения нет ни одного TCP-сокета в состоянии
 `LISTEN` (`/proc/net/tcp` и `/proc/net/tcp6`) в состояниях connected,
@@ -471,18 +484,61 @@ Android Keystore и снова поднимает TUN. Если флаг сня�
 `stopSelf()`; обычное подключение не восстанавливается молча. `force-stop`
 по-прежнему запрещает перезапуск — это поведение платформы, а не приложения.
 
+После перезагрузки AOSP `Vpn.startAlwaysOnVpn()` запускает службу явным
+действием `android.net.VpnService`. Persisted-флаг мог остаться `false`, если
+пользователь включил always-on уже после подключения и сразу перезагрузил
+телефон. Поэтому в фазе 1.6 добавлена отдельная ветка `onStartCommand` для
+этого действия: она считает системный запуск доказательством always-on,
+записывает `always_on_desired=true` в `SharedPreferences` и поднимает туннель
+из сохранённого конфига. Ветка для null-intent по-прежнему требует флаг, чтобы
+обычный `START_STICKY` не включал VPN самовольно. CI проверяет после reboot не
+только `tunnel started fd=`, но и строки
+`onStartCommand action=android.net.VpnService` и
+`onBind action=android.net.VpnService`.
+
 `onBind()` логирует действие и вызывает `super.onBind()`, поэтому системная
 привязка `android.net.VpnService` обрабатывается базовым `VpnService`. Если
 система привязывается с `android.net.VpnService`, persisted-флаг включён,
 туннель ещё не запущен и служба не останавливается, `onBind()` сам поднимает
 always-on-туннель из сохранённого конфига (`onBind starting always-on tunnel`).
 Это закрывает случай, когда после kill приходит rebind без нового
-`onStartCommand`. CI ждёт не менее 120 с после `kill -9` и после `am crash` (без
-`force-stop`), проверяет новый PID, `dumpsys vpn`, строки
-`onStartCommand action=null alwaysOn=true` или
-`onBind starting always-on tunnel`, `onBind action=android.net.VpnService`
-и `tunnel started fd=`. Если перезапуск не произойдёт, тест падает, а не
-печатает «ограничение платформы» без доказательства.
+`onStartCommand`.
+
+CI ждёт не менее 120 с после `kill -9` и после `am crash` (без `force-stop`) и
+проверяет новый PID, `dumpsys vpn_management` (на старых образах — `dumpsys
+vpn`), строки `onStartCommand action=null alwaysOn=true` или
+`onBind starting always-on tunnel`, `onBind action=android.net.VpnService` и
+`tunnel started fd=`. Перед kill тест отдельно требует
+`startRequested=true` и `stopIfKilled=false`, иначе это дефект приложения.
+
+На Android 14 обнаружена гонка платформы, которая иногда отменяет sticky
+перезапуск. AOSP `Vpn.interfaceRemoved()` при исчезновении TUN вызывает
+`unbindService(mConnection)` и `cleanupVpnStateLocked()`
+(`services/core/java/com/android/server/connectivity/Vpn.java`, android14-release,
+строки 2181–2215). Если процесс уже мёртв, `unbindService` бросает
+`DeadObjectException`; `ActiveServices` в этот момент удаляет запись службы
+через `serviceProcessGoneLocked()`/`serviceDoneExecutingLocked(finishing)`, и
+последующий `killServicesLocked()` уже не видит `ServiceRecord`, поэтому
+`scheduleServiceRestartLocked()` не вызывается. В `dumpsys vpn_management`
+остаётся `Active vpn type: -1`, `sessionId=null`; в `dumpsys activity services`
+запись может остаться с `app=null`, `startRequested=true`,
+`stopIfKilled=false`, но без `Scheduling restart of crashed service`.
+
+Тест не выдаёт это за успех. При наличии ровно таких доказательств он печатает
+`ALWAYS_ON_KILL_UNVERIFIED` или `ALWAYS_ON_CRASH_UNVERIFIED` и продолжает
+проверку второго способа; при любом другом расхождении — падает. Пометка
+означает: восстановление после SIGKILL/`am crash` на эмуляторе API 34 не
+подтверждено, причина в гонке AOSP, на реальном телефоне не проверено.
+`ALWAYS_ON_REBOOT_OK` при этом подтверждён отдельно. Это не отменяет
+требование к приложению принимать системный action и null-intent: обе ветки
+проверяются в rebind/reboot сценариях.
+
+Ссылки на исходники AOSP:
+[`Vpn.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-release/services/core/java/com/android/server/connectivity/Vpn.java)
+и
+[`ActiveServices.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-release/services/core/java/com/android/server/am/ActiveServices.java).
+Независимое воспроизведение той же гонки на Android 14:
+[LxBox issue #115](https://github.com/Leadaxe/LxBox/issues/115).
 
 Порядок проверок в CI важен: `onRevoke` выполняется до always-on. Если
 always-on уже активен, второй `VpnService` не может забрать туннель:
@@ -516,10 +572,11 @@ Rust/Kotlin, но отсутствует в `COMMANDS`, Tauri отклоняет
 
 ### Итог проверок в CI
 
-Финальный прогон Android: `47063767832` (commit `74bf1a6`), Desktop builds:
-`47063774607`. Полный прогон на кодовом коммите `614d95b` — `47060670114`.
-Все job'ы зелёные: build, release-size x86_64 и arm64-v8a, эмуляторы API 30,
-34, 35, 36.
+Финальный прогон Android: `47154162006` (commit `87ba180`), Desktop builds:
+`47154178862`. Все job'ы зелёные: build, release-size x86_64 и arm64-v8a,
+эмуляторы API 30, 34, 35, 36. Это тот же код, что проверялся прогоном
+`47147011629` (commit `d38feac`); коммит `87ba180` добавляет только печать
+доказательств в тестовый скрипт.
 
 Подтверждено в API 34:
 
@@ -531,22 +588,48 @@ Rust/Kotlin, но отсутствует в `COMMANDS`, Tauri отклоняет
 - `AUTO_NOTIFICATION_OK` — в авто-режиме нет страны и имени узла.
 - `POST_NOTIFICATIONS_STATE ... granted=false`, `POST_NOTIFICATIONS_UI_HINT_OK`,
   `POST_NOTIFICATIONS_RUNTIME_OK` — отказ не убивает службу и туннель.
-- `NETWORK_RECOVERY_SECONDS=35`, `NETWORK_CHANGE_CORE_KEPT`,
-  `NETWORK_CHANGE_OK`, `EXCLUDED_APP_OK` — после смены сети приложение,
-  исключённое из туннеля, ходит напрямую.
-- `HEALTH_RESTART_OK`, `HEALTH_RECOVERY_SECONDS=29`, `HEALTH_RECOVERY_OK`.
+- `HEALTH_ENDPOINT_OK endpoint=connectivitycheck.gstatic.com`,
+  `HEALTH_ENDPOINT_OK endpoint=clients3.google.com`, `HEALTH_ENDPOINTS_OK` —
+  оба адреса `generate_204` ответили; в logcat отдельно видны
+  `health probe start/ok endpoint=...` для каждого. Приложение считается
+  живым, если отвечает хотя бы один адрес.
+- `NETWORK_RECOVERY_SECONDS=0`, `NETWORK_CHANGE_CORE_KEPT`,
+  `NETWORK_CHANGE_OK`, `EXCLUDED_APP_OK` — после выключения и включения
+  airplane mode ядро не перезапускалось, исключённое приложение ходит
+  напрямую. Ноль секунд — это восстановление уже существующего ядра на
+  эмуляторе, а не реальный handover Wi-Fi/LTE.
+- `NETWORK_FAST_CHECKS_OK`, `NETWORK_FAST_TWO_FAILURES_OK`,
+  `NETWORK_FAST_RESTART_SECONDS=14`, `NETWORK_FAST_RESTART_OK` — после смены
+  сети две быстрые проверки подряд завершились ошибкой; logcat подтверждает
+  `fast health failed twice; restarting core`, `restarting core (network),
+  attempt 2`, `core restarted: true`, затем `health probe recovered`.
+  Бюджет перезапусков сохранён: второй attempt, не бесконечный цикл.
+- `HEALTH_RESTART_OK`, `HEALTH_RECOVERY_SECONDS=31`, `HEALTH_RECOVERY_OK`.
 - `ON_REVOKE_OK`, `REVOKE_CONSENT_REQUIRED`, `REVOKE_CONSENT_OK` — отзыв
   согласия, остановка службы, уведомление и повторный запрос согласия.
 - `ALWAYS_ON_CONFIGURED`, `ALWAYS_ON_REBOOT_OK` — автозапуск после перезагрузки.
-- `ALWAYS_ON_KILL_UNVERIFIED` — Android 14 не перезапускает always-on по
-  SIGKILL; это ограничение платформы, а не приложения.
+- `ALWAYS_ON_KILL_UNVERIFIED` и `ALWAYS_ON_CRASH_UNVERIFIED` — отдельные
+  сценарии SIGKILL и `am crash` не приводят к перезапуску always-on на
+  Android 14. Evidence: `app=null`, `startRequested=true`,
+  `stopIfKilled=false`, `Active vpn type: -1`,
+  `Vpn$1.interfaceRemoved(Vpn.java:2302)`, `DeadObjectException`, нет строки
+  `Scheduling restart`. Это подтверждённая гонка AOSP при unbind, а не
+  ослабление теста; сценарий остаётся UNVERIFIED.
 - `SHORTCUT_OK kpv_toggle`; `TILE_UNVERIFIED` — `cmd statusbar add-tile`
   возвращает успех, но плитка не появляется в `dumpsys statusbar`, поэтому
   плитка не считается проверенной.
+- `NO_TCP_LISTEN_OK` для состояний connected, during-health-check,
+  auto-mode, before-health-failure, after-health-restart,
+  after-ui-disconnect; `HEALTH_SOCKET_MODE_OK state=during-health-check
+  mode=600 type=socket` — health-канал остаётся Unix-сокетом, TCP-порт не
+  слушается.
+- `UI_CDP_OK`, `UI_CDP_E2E_OK` — реальный WebView-тест через CDP, не только
+  сборка APK.
 
 API 30: `LOCAL_NETWORK_HINT_OK`, `PHASE15_SMOKE_OK api=30`. API 35 и 36:
 `PHASE15_SMOKE_OK`. Release-манифест: `RELEASE_MANIFEST_OK package=ru.kartoshka.vpn
-permissions=6`, `16KB_ALIGNMENT_OK` для обеих ABI.
+permissions=6`, `16KB_ALIGNMENT_OK` для обеих ABI. Размер release APK:
+x86_64 — `17592770` байт, arm64-v8a — `16410432` байта.
 
 ### Что осталось за пределами фазы 1.5
 

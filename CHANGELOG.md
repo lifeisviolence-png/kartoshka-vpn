@@ -1,3 +1,37 @@
+## Android Phase 1.6 — always-on, health-check и сеть
+
+- Health-check проверяет оба адреса `generate_204` по отдельности:
+  `HEALTH_ENDPOINT_OK endpoint=connectivitycheck.gstatic.com`,
+  `HEALTH_ENDPOINT_OK endpoint=clients3.google.com`, `HEALTH_ENDPOINTS_OK`.
+  В logcat видны `health probe start/ok endpoint=...` для каждого адреса;
+  приложение считается живым, если ответил хотя бы один.
+- После смены сети две быстрые проверки подряд завершаются ошибкой и
+  перезапускают ядро: `NETWORK_FAST_TWO_FAILURES_OK`,
+  `NETWORK_FAST_RESTART_SECONDS=14`, `NETWORK_FAST_RESTART_OK`; logcat
+  подтверждает `restarting core (network), attempt 2` и
+  `core restarted: true`. Бюджет перезапусков не увеличен.
+- `NETWORK_RECOVERY_SECONDS=0` на эмуляторе означает, что существующее ядро
+  пережило выключение и включение airplane mode; это не реальный handover
+  Wi-Fi/LTE.
+- Always-on после перезагрузки: `ALWAYS_ON_REBOOT_OK`. Отдельные сценарии
+  SIGKILL и `am crash` остаются `ALWAYS_ON_KILL_UNVERIFIED` и
+  `ALWAYS_ON_CRASH_UNVERIFIED`: на Android 14 подтверждена гонка
+  `Vpn.interfaceRemoved(Vpn.java:2302)` → `DeadObjectException`, служба
+  остаётся с `app=null`, `startRequested=true`, `stopIfKilled=false`, без
+  `Scheduling restart`. Проверки не ослаблены и не подменены.
+- `NO_TCP_LISTEN_OK` во всех проверенных состояниях;
+  `HEALTH_SOCKET_MODE_OK mode=600 type=socket` — health-канал остаётся
+  Unix-сокетом. `UI_CDP_OK`, `UI_CDP_E2E_OK` — WebView проверен через CDP.
+- Release APK: x86_64 — `17592770` байт, arm64-v8a — `16410432` байта;
+  `RELEASE_MANIFEST_OK package=ru.kartoshka.vpn permissions=6`,
+  `16KB_ALIGNMENT_OK` для обеих ABI.
+- Hysteria2 UDP-восстановление в CI не проверялось: в стенде нет
+  Hysteria2-сервера и UDP-эха. Ограничение зафиксировано в
+  `docs/android-verification.md`; результат без реального сервера не
+  считается подтверждённым.
+- CI: Android `47154162006` (commit `87ba180`), Desktop `47154178862`;
+  все job'ы зелёные, API 30/34/35/36.
+
 ## Android Phase 1.5 — проверки без релиза
 - DNS в Android-конфиге: добавлен outbound `dns-out` и правило
   `tun-in:53 -> dns-out`. В CI API 34 подтверждён полный путь
@@ -18,8 +52,9 @@
   согласия. Подтверждено `ON_REVOKE_OK`, `REVOKE_CONSENT_REQUIRED`,
   `REVOKE_CONSENT_OK`.
 - Always-on: `ALWAYS_ON_CONFIGURED`, `ALWAYS_ON_REBOOT_OK` после перезагрузки
-  эмулятора API 34. `ALWAYS_ON_KILL_UNVERIFIED`: Android 14 не перезапускает
-  always-on по SIGKILL, это ограничение платформы.
+  эмулятора API 34. `ALWAYS_ON_KILL_UNVERIFIED`; в Phase 1.6 причина уточнена
+  как гонка AOSP `Vpn.interfaceRemoved` при unbind, а не просто отказ
+  платформы.
 - Авто-режим: уведомление нейтральное, без страны и имени узла
   (`AUTO_NOTIFICATION_OK`); libXray не даёт достоверного активного узла.
 - Локальная сеть до API 33: на API 30 показывается недоступность, VPN

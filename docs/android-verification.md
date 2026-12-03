@@ -100,6 +100,11 @@ health-check идёт через Unix-domain сокет `files/health.sock` с �
 перезапускается с пересозданием TUN и UDP-сокета. Если этого не произошло —
 это баг, пришлите логи.
 
+CI этот сценарий не проверяет: в эмуляторном стенде нет Hysteria2-сервера и
+UDP-эха, а health-check использует HTTP через тот же proxy-путь. Проверка
+UDP-восстановления остаётся ручной; результат без реального сервера не
+считается подтверждённым.
+
 ### 5. Закрытие из «Недавних»
 
 1. Подключите VPN.
@@ -170,15 +175,23 @@ health-check идёт через Unix-domain сокет `files/health.sock` с �
 6. Отдельно проверьте восстановление после убийства процесса. Не используйте
    force-stop: он запрещает автозапуск. Выполните `adb shell kill -9 <pid>`
    (или `am crash ru.kartoshka.vpn`), подождите не менее 2 минут и проверьте
-   `adb shell dumpsys vpn`, `adb logcat -d | grep KartoshkaVpnService`.
+   `adb shell dumpsys vpn_management` (на старых версиях Android —
+   `adb shell dumpsys vpn`), `adb shell dumpsys activity services
+   ru.kartoshka.vpn` и `adb logcat -d | grep KartoshkaVpnService`.
    В логах должен быть один из путей always-on:
    `onStartCommand action=null alwaysOn=true` (sticky restart) или
    `onStartCommand action=android.net.VpnService alwaysOn=true` (системный
    запуск AOSP), а также `onBind action=android.net.VpnService`; служба должна
    снова поднять туннель.
 7. Повторите убийство через `am crash`. Если система не перезапускает службу,
-   приложите фрагмент `dumpsys activity services` и `dumpsys vpn` — причина
-   может быть в политике производителя, а не в приложении.
+   приложите фрагмент `dumpsys activity services` и `dumpsys vpn_management`.
+   На Android 14 известна гонка `Vpn.interfaceRemoved` → `unbindService` →
+   `DeadObjectException`: запись службы может остаться с `app=null`,
+   `startRequested=true`, `stopIfKilled=false`, а `Scheduling restart of
+   crashed service` так и не появится. В этом случае восстановление после
+   SIGKILL/`am crash` считается неподтверждённым, а не успешным; после
+   перезагрузки always-on проверяется отдельно. Причина описана в
+   `docs/android-architecture.md`.
 
 Ожидаемо: после перезагрузки VPN поднимается без открытия приложения.
 Если always-on включён с lockdown, интернет без VPN не должен работать — это
