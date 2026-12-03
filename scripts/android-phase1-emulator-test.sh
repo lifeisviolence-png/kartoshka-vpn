@@ -496,6 +496,11 @@ if [ "$MODE" = "full" ]; then
   if [ "$POST_DENIED" != 1 ]; then
     echo 'POST_NOTIFICATIONS_DENY_UNVERIFIED: pm revoke did not report granted=false'
   fi
+  # A revoked runtime permission normally kills the process, but some images
+  # keep the WebView task. Force a cold start so the UI cannot render a cached
+  # notificationsGranted=true value from before the denial.
+  timeout 30 adb shell am force-stop "$PKG" || true
+  sleep 2
   ensure_started "$CONFIG"
   sleep 3
   if ! service_running; then
