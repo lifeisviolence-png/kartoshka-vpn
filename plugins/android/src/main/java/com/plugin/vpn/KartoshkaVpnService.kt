@@ -15,6 +15,8 @@ import android.net.IpPrefix
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -129,6 +131,7 @@ class KartoshkaVpnService : VpnService() {
     private var underlyingNetwork: Network? = null
     private var connectivity: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkMonitorCallback: ConnectivityManager.NetworkCallback? = null
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var healthFailures = 0
     @Volatile private var healthChecking = false
@@ -719,6 +722,31 @@ class KartoshkaVpnService : VpnService() {
             }
             manager.registerDefaultNetworkCallback(callback)
             networkCallback = callback
+
+            // The default callback follows the app's default network. Once the
+            // VPN is established, that default can be the VPN itself, so an
+            // underlying Wi-Fi/Ethernet change may not produce onAvailable or
+            // onLost. Monitor non-VPN networks explicitly to start the fast
+            // series on every real underlying change.
+            val monitor = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Log.i(TAG, "underlying network available (monitor)")
+                    if (running) startFastHealthChecks("underlying-available")
+                }
+
+                override fun onLost(network: Network) {
+                    Log.i(TAG, "underlying network lost (monitor)")
+                    if (running) startFastHealthChecks("underlying-lost")
+                }
+            }
+            manager.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build(),
+                monitor
+            )
+            networkMonitorCallback = monitor
         } catch (error: Throwable) {
             Log.w(TAG, "network callback failed: ${error.javaClass.simpleName}")
         }
@@ -729,7 +757,12 @@ class KartoshkaVpnService : VpnService() {
             networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
         } catch (_: Throwable) {
         }
+        try {
+            networkMonitorCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        } catch (_: Throwable) {
+        }
         networkCallback = null
+        networkMonitorCallback = null
     }
 
     @Synchronized

@@ -617,22 +617,21 @@ if [ "$MODE" = "full" ]; then
   # Clear before the outage so the fast-check logs emitted while the network
   # comes back are still in the buffer when the recovery is measured.
   logcat_clear
-  # Toggle Wi-Fi, not only airplane mode: the emulator keeps virtio-wifi up in
-  # airplane mode, so the default network may never change and no callback is
-  # delivered. `svc wifi disable` removes the default network, which is the
-  # event the service must handle. Airplane mode remains the fallback.
-  if timeout 30 adb shell svc wifi disable >/dev/null 2>&1; then
-    echo 'wifi disabled'
-    sleep 12
-    NET_START=$(date +%s)
-    timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
-  else
-    echo 'svc wifi unavailable; using airplane mode'
-    timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
-    sleep 12
-    NET_START=$(date +%s)
-    timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
+  # Remove both default-network candidates: the emulator keeps a virtual
+  # CELLULAR network and virtio-wifi. Disabling only Wi-Fi leaves CELLULAR as
+  # the default, so traffic never stops and a "0 s recovery" would be a no-op.
+  timeout 30 adb shell svc wifi disable >/dev/null 2>&1 || true
+  timeout 30 adb shell svc data disable >/dev/null 2>&1 || true
+  sleep 12
+  if timeout 10 adb shell 'printf "GET / HTTP/1.0\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n" | nc -w 3 10.0.2.2 8080' 2>/dev/null | grep -q '200 OK'; then
+    echo 'ERROR: the network is still up during the deliberate outage; recovery cannot be measured'
+    timeout 30 adb shell dumpsys connectivity | grep -E 'NetworkAgentInfo|Active default network' | tail -20 || true
+    exit 1
   fi
+  echo 'network down: wifi and data disabled'
+  NET_START=$(date +%s)
+  timeout 30 adb shell svc data enable >/dev/null 2>&1 || true
+  timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
   # Measure from the moment the network is restored, not from the start of the
   # deliberate 12-second outage. The probe is a TCP connect through tun0 to the
   # host HTTP server: it proves traffic recovery without waiting for an
