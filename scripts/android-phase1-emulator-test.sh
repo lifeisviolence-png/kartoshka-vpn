@@ -515,6 +515,9 @@ else
   # must not turn a working tunnel into a test failure.
   echo "HEALTH_ENDPOINTS_PARTIAL count=$HEALTH_ENDPOINTS"
 fi
+echo '--- health endpoint evidence ---'
+timeout 30 adb logcat -d -s KPV_PHASE1:* 2>/dev/null \
+  | grep -E 'health probe (start|ok) endpoint=' | tail -20 || true
 
 echo '--- notification ---'
 NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
@@ -814,6 +817,10 @@ if [ "$MODE" = "full" ]; then
   service_running
   echo "NETWORK_FAST_RESTART_SECONDS=$(( $(date +%s) - FAST_START ))"
   echo 'NETWORK_FAST_RESTART_OK'
+  echo '--- network fast restart evidence ---'
+  timeout 30 adb logcat -d -s KPV_PHASE1:* 2>/dev/null \
+    | grep -E 'fast health checks started|fast health failed twice|restarting core \(network\)|core restarted|health probe recovered' \
+    | tail -30 || true
 
   echo '--- excluded app: split tunnelling bypass after network change ---'
   ensure_started "$DNS_CONFIG" --es splitMode exclude --esa excludePackages "$PROBE_PKG"
@@ -1161,6 +1168,13 @@ EOF
       grep -q 'DeadObjectException' "/tmp/kpv-always-on-${label}-full-logcat.txt" &&
       ! grep -q 'Scheduling restart of crashed service.*KartoshkaVpnService' \
         "/tmp/kpv-always-on-${label}-full-logcat.txt"; then
+      echo "ALWAYS_ON_${label}_EVIDENCE_BEGIN"
+      grep -E 'interfaceRemoved|DeadObjectException' \
+        "/tmp/kpv-always-on-${label}-full-logcat.txt" | tail -4 || true
+      grep -E 'Active vpn type: -1' "/tmp/kpv-always-on-${label}.txt" | head -2 || true
+      grep -E 'app=null|startRequested=|stopIfKilled=' \
+        "/tmp/kpv-always-on-${label}-services.txt" | head -5 || true
+      echo "ALWAYS_ON_${label}_EVIDENCE_END"
       echo "ALWAYS_ON_${label}_UNVERIFIED: AOSP Vpn.interfaceRemoved unbind race; service app=null/removed, startRequested=true, stopIfKilled=false, no AMS restart"
       return 2
     fi
