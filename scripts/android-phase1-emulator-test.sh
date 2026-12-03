@@ -102,12 +102,11 @@ assert_no_tcp_listeners() {
 }
 
 assert_health_socket_mode() {
-  local state="$1" info mode kind
-  info="$(timeout 30 adb shell run-as "$PKG" stat -c '%F %a' files/health.sock 2>/dev/null | tr -d '\r' || true)"
-  kind="${info%% *}"
-  mode="${info##* }"
+  local state="$1" mode kind
+  kind="$(timeout 30 adb shell run-as "$PKG" stat -c %F files/health.sock 2>/dev/null | tr -d '\r' || true)"
+  mode="$(timeout 30 adb shell run-as "$PKG" stat -c %a files/health.sock 2>/dev/null | tr -d '\r' || true)"
   if [ "$kind" != "socket" ] || [ "$mode" != "600" ]; then
-    echo "ERROR: health socket must be a 0600 Unix socket (state=$state, got '$info')"
+    echo "ERROR: health socket must be a 0600 Unix socket (state=$state, type='$kind', mode='$mode')"
     timeout 30 adb shell run-as "$PKG" ls -l files 2>/dev/null || true
     exit 1
   fi

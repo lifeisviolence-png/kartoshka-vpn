@@ -61,9 +61,10 @@ function assertNoTcpListeners(state) {
 }
 
 function assertHealthSocketMode(state) {
-  const info = adb(['shell', 'run-as', PKG, 'stat', '-c', '%F %a', 'files/health.sock']).trim();
-  if (info !== 'socket 600') {
-    throw new Error(`health socket must be a 0600 Unix socket (${state}): ${info}`);
+  const kind = adb(['shell', 'run-as', PKG, 'stat', '-c', '%F', 'files/health.sock']).trim();
+  const mode = adb(['shell', 'run-as', PKG, 'stat', '-c', '%a', 'files/health.sock']).trim();
+  if (kind !== 'socket' || mode !== '600') {
+    throw new Error(`health socket must be a 0600 Unix socket (${state}): type=${kind} mode=${mode}`);
   }
   log(`health socket is a 0600 Unix socket (${state})`);
 }
