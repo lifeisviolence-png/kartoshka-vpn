@@ -221,8 +221,10 @@ if [ "$MODE" = "full" ]; then
   timeout 30 adb shell pm grant "$PROBE_PKG" android.permission.POST_NOTIFICATIONS || true
 fi
 
-CONFIG="$(python3 - <<'PY'
+CONFIG="$(python3 - "$SOCKS_PORT" <<'PY'
 import json
+import sys
+port = int(sys.argv[1])
 print(json.dumps({
     "log": {"loglevel": "warning"},
     "inbounds": [{
@@ -230,11 +232,13 @@ print(json.dumps({
         "protocol": "tun",
         "settings": {"name": "kpv0", "mtu": 1500}
     }],
-    "outbounds": [{
-        "tag": "test-out",
-        "protocol": "freedom",
-        "settings": {"redirect": "127.0.0.1:8081"}
-    }]
+    "outbounds": [
+        {"tag": "proxy", "protocol": "socks", "settings": {"servers": [{"address": "10.0.2.2", "port": port}]}},
+        {"tag": "test-out", "protocol": "freedom", "settings": {"redirect": "127.0.0.1:8081"}}
+    ],
+    "routing": {"rules": [
+        {"type": "field", "inboundTag": ["tun-in"], "outboundTag": "test-out"}
+    ]}
 }, separators=(",", ":")))
 PY
 )"
@@ -275,7 +279,7 @@ python3 -u -m http.server 8080 --bind 0.0.0.0 >"$LOG_8080" 2>&1 &
 PID_8080=$!
 python3 -u -m http.server 8081 --bind 127.0.0.1 >"$LOG_8081" 2>&1 &
 PID_8081=$!
-python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" >"$SOCKS_LOG" 2>&1 &
+python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply >"$SOCKS_LOG" 2>&1 &
 PID_SOCKS=$!
 sleep 1
 timeout 30 adb reverse tcp:8081 tcp:8081
@@ -418,8 +422,18 @@ if [ "$MODE" = "full" ]; then
   echo 'AUTO_NOTIFICATION_OK'
 
   echo '--- POST_NOTIFICATIONS denied: tunnel must survive ---'
+  # Revoking a runtime permission kills the app process on Android, so the
+  # denial is applied before the service starts. This is the real user flow:
+  # deny the permission prompt, then connect.
+  stop_kpv
+  if ! wait_service_gone; then
+    echo 'ERROR: service did not stop before the notification-denial test'
+    exit 1
+  fi
   timeout 30 adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
-  sleep 5
+  sleep 2
+  ensure_started "$CONFIG"
+  sleep 3
   if ! service_running; then
     echo 'ERROR: service stopped after POST_NOTIFICATIONS denial'
     exit 1
@@ -491,7 +505,7 @@ if [ "$MODE" = "full" ]; then
     exit 1
   fi
   echo 'HEALTH_RESTART_OK'
-  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" >"$SOCKS_LOG" 2>&1 &
+  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply >"$SOCKS_LOG" 2>&1 &
   PID_SOCKS=$!
   RECOVERED=0
   for _ in $(seq 1 90); do
@@ -632,8 +646,15 @@ if [ "$LOCAL_NETWORK_TEST" = 1 ]; then
   ensure_started "$CONFIG"
   timeout 60 adb shell am start -n "$ACTIVITY" || true
   sleep 6
-  if tap_text 'Настройки' || tap_text 'Settings'; then
+  # The bottom navigation is scrollable on a 1080x2274 screen; the home quick
+  # action "Маршрут" opens the same settings page and is always visible.
+  if tap_text 'Настройки' || tap_text 'Settings' || tap_text 'Маршрут' || tap_text 'Route'; then
     sleep 3
+    # The Android section is below the first viewport.
+    for _ in 1 2 3; do
+      timeout 30 adb shell input swipe 540 1900 540 500 250 >/dev/null 2>&1 || true
+      sleep 1
+    done
     if dump_ui && grep -Eq 'Недоступно на Android 12 и ниже|Unavailable on Android 12 and older' "$UI_XML"; then
       echo 'LOCAL_NETWORK_HINT_OK'
     else
@@ -646,8 +667,9 @@ fi
 
 echo '--- explicit stop ---'
 stop_kpv
-sleep 3
-if service_running; then
+if wait_service_gone; then
+  echo 'EXPLICIT_STOP_OK'
+else
   echo 'ERROR: service is still running after explicit stop'
   exit 1
 fi

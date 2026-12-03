@@ -11,6 +11,8 @@ import struct
 import sys
 import threading
 
+DNS_REPLY = False
+
 
 def log(message):
     print(message, flush=True)
@@ -56,6 +58,26 @@ def relay(source, destination):
             pass
 
 
+def answer_dns(conn):
+    """Answer a TCP DNS query locally so the health probe does not depend on
+    outbound port 53 being allowed by the CI network. The DoH test still uses a
+    real CONNECT to 1.1.1.1:443; this only proves the loopback SOCKS path."""
+    length = struct.unpack("!H", recv_exact(conn, 2))[0]
+    query = bytearray(recv_exact(conn, length))
+    if len(query) < 12:
+        raise ConnectionError("short DNS query")
+    response = bytearray(query)
+    response[2] = 0x81  # QR=1, RD=1
+    response[3] = 0x80  # RA=1, RCODE=0
+    response[6:12] = b"\x00" * 6  # no answers/authority/additional
+    conn.sendall(struct.pack("!H", len(response)) + bytes(response))
+    log(f"DNS_REPLY bytes={len(response)}")
+
+
+def send_success(conn):
+    conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
+
+
 def handle(conn, peer):
     remote = None
     try:
@@ -76,6 +98,10 @@ def handle(conn, peer):
             conn.sendall(b"\x05\x07\x00\x01" + b"\x00" * 6)
             return
         log(f"CONNECT {host}:{port} peer={peer[0]}")
+        if DNS_REPLY and port == 53:
+            send_success(conn)
+            answer_dns(conn)
+            return
         remote = socket.create_connection((host, port), timeout=15)
         local = remote.getsockname()
         if ":" in local[0]:
@@ -98,10 +124,14 @@ def handle(conn, peer):
 
 
 def main():
+    global DNS_REPLY
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=1080)
     parser.add_argument("--bind", default="0.0.0.0")
+    parser.add_argument("--dns-reply", action="store_true",
+                        help="answer TCP DNS on port 53 locally instead of connecting out")
     args = parser.parse_args()
+    DNS_REPLY = args.dns_reply
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((args.bind, args.port))
