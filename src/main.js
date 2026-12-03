@@ -750,8 +750,11 @@ function settingsMarkup() {
 
 function androidSettingsMarkup() {
   const split = ['include', 'exclude'].includes(state.settings?.androidSplit) ? state.settings.androidSplit : 'off';
-  const localSupported = state.androidInfo ? state.androidInfo.localNetworkSupported !== false : false;
-  const localDisabled = split === 'off' || !localSupported;
+  const infoKnown = Boolean(state.androidInfo);
+  // Until the native info call returns, do not claim that the device is older
+  // than Android 13: that produced a false "unavailable" hint on API 34.
+  const localSupported = infoKnown ? state.androidInfo.localNetworkSupported !== false : true;
+  const localDisabled = split === 'off' || !infoKnown || !localSupported;
   const notificationsDenied = state.androidInfo ? state.androidInfo.notificationsGranted === false : false;
   const selected = new Set(Array.isArray(state.settings?.androidPackages) ? state.settings.androidPackages : []);
   const query = String(state.androidAppsQuery || '').trim().toLowerCase();
@@ -880,7 +883,7 @@ function bindEvents() {
   document.querySelectorAll('[data-nav]').forEach((button) => button.addEventListener('click', async () => {
     state.activeNav = button.dataset.nav; render(); document.querySelector(`[data-focus-key="nav-${state.activeNav}"]`)?.focus();
     if (state.activeNav === 'logs') { await loadLogs(); await loadProxyDiagnostics(); if (state.activeNav === 'logs') render(); }
-    if (state.activeNav === 'settings' && ANDROID) void loadAndroidApps();
+    if (state.activeNav === 'settings' && ANDROID) { void refreshAndroidInfo(); void loadAndroidApps(); }
   }));
   document.querySelector('#android-split')?.addEventListener('change', (event) => {
     const split = ['include', 'exclude'].includes(event.target.value) ? event.target.value : 'off';
@@ -1838,6 +1841,12 @@ void (async () => {
     // Do not call disconnect() here: that would tear down an always-on VPN
     // every time the UI is opened.
     await refreshAndroidInfo();
+    if (!state.androidInfo) {
+      // The plugin can still be attaching when the first call runs on a cold
+      // start; retry once before the UI decides that the API is unknown.
+      await sleep(800);
+      await refreshAndroidInfo();
+    }
     if (state.androidInfo?.notificationsGranted === false) {
       state.notice = { type: 'info', text: t('notice.androidNotificationsDenied') };
     }

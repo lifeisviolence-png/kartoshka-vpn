@@ -115,17 +115,28 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun info(invoke: Invoke) {
-        val result = JSObject()
-        val notificationsGranted = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            true
-        } else {
-            activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
+        try {
+            val result = JSObject()
+            val notificationsGranted = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                true
+            } else {
+                activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            val localNetworkSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            result.put("sdkInt", Build.VERSION.SDK_INT)
+            result.put("notificationsGranted", notificationsGranted)
+            result.put("localNetworkSupported", localNetworkSupported)
+            Log.i(
+                TAG,
+                "info sdk=${Build.VERSION.SDK_INT} notificationsGranted=$notificationsGranted " +
+                    "localNetworkSupported=$localNetworkSupported"
+            )
+            invoke.resolve(result)
+        } catch (error: Throwable) {
+            Log.w(TAG, "info failed: ${error.javaClass.simpleName}: ${error.message}")
+            invoke.reject(error.message ?: "android info unavailable")
         }
-        result.put("sdkInt", Build.VERSION.SDK_INT)
-        result.put("notificationsGranted", notificationsGranted)
-        result.put("localNetworkSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-        invoke.resolve(result)
     }
 
     @Command

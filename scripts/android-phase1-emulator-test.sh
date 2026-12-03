@@ -470,8 +470,15 @@ if [ "$MODE" = "full" ]; then
     echo 'ERROR: service did not stop before the notification-denial test'
     exit 1
   fi
-  timeout 30 adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
+  timeout 30 adb shell pm revoke --user 0 "$PKG" android.permission.POST_NOTIFICATIONS 2>&1 | sed 's/^/revoke: /' || true
   sleep 2
+  POST_STATE="$(timeout 30 adb shell dumpsys package "$PKG" 2>/dev/null | grep -A2 'POST_NOTIFICATIONS' | head -3 | tr -d '\r' || true)"
+  echo "POST_NOTIFICATIONS_STATE=$POST_STATE"
+  POST_DENIED=0
+  if grep -q 'granted=false' <<<"$POST_STATE"; then POST_DENIED=1; fi
+  if [ "$POST_DENIED" != 1 ]; then
+    echo 'POST_NOTIFICATIONS_DENY_UNVERIFIED: pm revoke did not report granted=false'
+  fi
   ensure_started "$CONFIG"
   sleep 3
   if ! service_running; then
@@ -495,12 +502,18 @@ if [ "$MODE" = "full" ]; then
       fi
     done
   fi
-  if [ "$POST_HINT" = 1 ]; then
+  if [ "$POST_HINT" = 1 ] && [ "$POST_DENIED" = 1 ]; then
     echo 'POST_NOTIFICATIONS_UI_HINT_OK'
+  elif [ "$POST_DENIED" != 1 ]; then
+    echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: permission denial was not confirmed'
   else
     echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: notification hint was not found in the settings page'
   fi
-  echo 'POST_NOTIFICATIONS_RUNTIME_OK'
+  if [ "$POST_DENIED" = 1 ]; then
+    echo 'POST_NOTIFICATIONS_RUNTIME_OK'
+  else
+    echo 'POST_NOTIFICATIONS_RUNTIME_UNVERIFIED: tunnel survived, but the permission was not denied'
+  fi
   timeout 30 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 
   echo '--- network change: airplane mode off/on ---'
