@@ -31,11 +31,33 @@ function makeNode(name, outbound, index, protocol) {
   return { id: `node-${index}-${name.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '-').replace(/^-|-$/g, '')}`, name, protocol, ...locationFor(name), ping: null, availability: 'unknown', accent: ['amber', 'violet', 'blue'][index % 3], source: 'subscription', favorite: false, outbound: { ...outbound, tag: `proxy-${index}` } };
 }
 function parseUrl(raw) {
+  const match = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(String(raw));
+  if (!match) issue('sub.badAddress');
   let url;
-  try { url = new URL(raw); } catch { issue('sub.badAddress'); }
+  try {
+    // WebView/Chromium before M120 parse the authority of non-special schemes
+    // (vless://, trojan://, hysteria2://) as a path: host is empty and pathname
+    // becomes "//uuid@host:port". Parse the same authority through a special
+    // scheme, where every supported WebView is correct, and expose the original
+    // protocol separately. This is why a link that works in desktop Chrome can
+    // fail in Android WebView 113 with "unexpected URL path".
+    url = new URL(`https://${match[2]}`);
+  } catch { issue('sub.badAddress'); }
   // URLSearchParams otherwise silently replaces malformed escapes and invalid UTF-8.
   for (const part of url.search.slice(1).split('&')) for (const value of part.split('=')) decoded(value.replace(/\+/g, ' '));
-  return url;
+  return {
+    protocol: `${match[1].toLowerCase()}:`,
+    username: url.username,
+    password: url.password,
+    hostname: url.hostname,
+    port: url.port,
+    // A special-scheme URL always has "/" as its empty path. Both "" and "/"
+    // mean "no path" in the proxy URI grammar.
+    pathname: url.pathname === '/' ? '' : url.pathname,
+    search: url.search,
+    hash: url.hash,
+    searchParams: url.searchParams
+  };
 }
 // Parameters panels routinely attach that do not change the connection on the
 // client side. They are ignored explicitly, not silently, so diagnostics stay honest.

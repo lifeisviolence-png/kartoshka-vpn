@@ -21,6 +21,34 @@ function parseOne(link) { const result = parseSubscriptionDetailed(link); assert
 function config(link, mode = 'all') { const node = parseOne(link); return buildXrayConfig([node], node.id, mode); }
 function code(fn) { try { fn(); } catch (error) { return error.code; } return 'no-error'; }
 
+test('vless-ссылка не зависит от разбора authority неспециальной схемы в старом WebView', () => {
+  // Chromium/WebView before M120 parse vless://user@host:port as an opaque path:
+  // hostname is empty and pathname contains "//user@host:port". The parser must
+  // not hand a non-special scheme to the platform URL constructor at all.
+  const RealURL = globalThis.URL;
+  const seen = [];
+  globalThis.URL = class extends RealURL {
+    constructor(input, base) {
+      seen.push(String(input));
+      if (typeof input === 'string' && /^(vless|trojan|hy2|hysteria2|ss):\/\//i.test(input)) {
+        throw new TypeError('legacy WebView cannot parse a non-special scheme');
+      }
+      super(input, base);
+    }
+  };
+  try {
+    const node = parseOne(`vless://${id}@10.0.2.2:18443?encryption=none&security=none&type=tcp#UI-Test`);
+    assert.equal(node.outbound.server, '10.0.2.2');
+    assert.equal(node.outbound.server_port, 18443);
+    assert.equal(node.outbound.uuid, id);
+    assert.equal(node.name, 'UI-Test');
+    assert.ok(seen.length > 0);
+    assert.ok(seen.every((value) => value.startsWith('https://')), seen.join('\n'));
+  } finally {
+    globalThis.URL = RealURL;
+  }
+});
+
 test('подписка 3x-ui: base64, разные протоколы и прежняя модель узла', () => {
   const result = parseSubscriptionDetailed(Buffer.from([vless,xhttp,vmess,trojan,ss,hy2].join('\n')).toString('base64'));
   assert.deepEqual(result.errors, []); assert.deepEqual(result.nodes.map(n => n.protocol), ['VLESS','VLESS','VMess','Trojan','Shadowsocks','Hysteria2']);

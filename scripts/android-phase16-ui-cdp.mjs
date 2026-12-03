@@ -294,6 +294,20 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     })()`);
+    log('url parse', JSON.stringify(await page.evaluate(`(() => {
+      const url = new URL(${JSON.stringify(NODE_LINK)});
+      return {
+        href: url.href,
+        pathname: url.pathname,
+        host: url.host,
+        hostname: url.hostname,
+        port: url.port,
+        username: url.username,
+        hash: url.hash,
+        search: url.search,
+        userAgent: navigator.userAgent
+      };
+    })()`)));
     log('import input ready', JSON.stringify(await page.pageState()));
     await page.click('[data-action="import"]');
 
