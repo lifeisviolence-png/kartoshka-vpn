@@ -477,6 +477,35 @@ test('Android: MTU ограничен 1280–1500, dns-out добавлен то
   assert.equal(buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1400 }).inbounds[0].settings.mtu, 1400);
 });
 
+test('Android: конфиг не требует отсутствующих geosite.dat/geoip.dat', () => {
+  const node = parseOne(vless);
+  const android = buildAndroidXrayConfig([node], node.id, 'auto');
+  const androidText = JSON.stringify(android);
+  assert.ok(!/geosite:|geoip:/.test(androidText), 'Android не должен ссылаться на geodata без файлов');
+  assert.ok(android.routing.rules.some((rule) => rule.domain?.includes('domain:ru')));
+  assert.ok(android.routing.rules.some((rule) => rule.ip?.includes('10.0.0.0/8')));
+  // Desktop keeps the full categories: its sidecar ships geoip.dat/geosite.dat.
+  const desktopText = JSON.stringify(buildXrayConfig([node], node.id, 'auto'));
+  assert.ok(desktopText.includes('geosite:category-ru'));
+});
+
+test('Android: xray run -test проходит без XRAY_LOCATION_ASSET и geodata', { skip: !process.env.XRAY_TEST_BIN }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kartovpn-android-nogeo-'));
+  try {
+    const node = parseOne(vless);
+    const path = join(dir, 'android.json');
+    writeFileSync(path, JSON.stringify(buildAndroidXrayConfig([node], node.id, 'auto')), { mode: 0o600 });
+    const env = { ...process.env };
+    delete env.XRAY_LOCATION_ASSET;
+    const result = spawnSync(process.env.XRAY_TEST_BIN, ['run', '-test', '-config', path], {
+      encoding: 'utf8',
+      cwd: dir,
+      env
+    });
+    assert.equal(result.status, 0, `Android-конфиг требует geodata: ${result.stderr} ${result.stdout}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('Android: VLESS Reality, XHTTP, Trojan и Hysteria2 проходят xray run -test', { skip: !process.env.XRAY_TEST_BIN }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'kartovpn-android-'));
   try {
