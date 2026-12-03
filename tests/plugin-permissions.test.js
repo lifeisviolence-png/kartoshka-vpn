@@ -19,6 +19,14 @@ function permissionCommands() {
   return [...match[1].matchAll(/"([a-z0-9_]+)"/g)].map((item) => item[1]);
 }
 
+function javascriptCommands() {
+  const source = read('src/android-bridge.js');
+  const calls = new Set();
+  for (const match of source.matchAll(/plugin\('([a-z0-9_]+)'/g)) calls.add(match[1]);
+  for (const match of source.matchAll(/plugin:vpn\|([a-z0-9_]+)/g)) calls.add(match[1]);
+  return [...calls];
+}
+
 test('каждая команда плагина получает permission и попадает в default', () => {
   const handlers = handlerCommands();
   const permissions = permissionCommands();
@@ -35,6 +43,31 @@ test('каждая команда плагина получает permission и 
       defaults,
       new RegExp(`"${identifier}"`),
       `default permission must include ${identifier}`
+    );
+  }
+});
+
+test('каждый вызов plugin:vpn из JS объявлен в permissions и capabilities', () => {
+  const permissions = permissionCommands();
+  const defaults = read('plugins/permissions/default.toml');
+  const capabilities = JSON.parse(read('src-tauri/capabilities/default.json'));
+  const commands = javascriptCommands();
+
+  assert.ok(commands.length > 0, 'android-bridge.js must call at least one vpn command');
+  assert.ok(
+    capabilities.permissions.includes('vpn:default'),
+    'capabilities/default.json must include vpn:default'
+  );
+  for (const command of commands) {
+    assert.ok(
+      permissions.includes(command),
+      `JS command ${command} is missing from plugins/build.rs COMMANDS`
+    );
+    const identifier = `allow-${command.replaceAll('_', '-')}`;
+    assert.match(
+      defaults,
+      new RegExp(`"${identifier}"`),
+      `JS command ${command} is missing ${identifier} in plugins/permissions/default.toml`
     );
   }
 });

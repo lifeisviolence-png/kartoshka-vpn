@@ -12,6 +12,7 @@ import sys
 import threading
 
 DNS_REPLY = False
+HEALTH_REPLY = False
 
 
 def log(message):
@@ -74,6 +75,23 @@ def answer_dns(conn):
     log(f"DNS_REPLY bytes={len(response)}")
 
 
+def answer_health(conn):
+    """Answer the health probe locally so the test does not depend on outbound
+    port 80. The probe still goes through the real SOCKS outbound path."""
+    request = b""
+    while b"\r\n\r\n" not in request and len(request) < 8192:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        request += chunk
+    conn.sendall(
+        b"HTTP/1.1 204 No Content\r\n"
+        b"Content-Length: 0\r\n"
+        b"Connection: close\r\n\r\n"
+    )
+    log(f"HEALTH_REPLY bytes={len(request)}")
+
+
 def send_success(conn):
     conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
 
@@ -102,6 +120,10 @@ def handle(conn, peer):
             send_success(conn)
             answer_dns(conn)
             return
+        if HEALTH_REPLY and port == 80:
+            send_success(conn)
+            answer_health(conn)
+            return
         remote = socket.create_connection((host, port), timeout=15)
         local = remote.getsockname()
         if ":" in local[0]:
@@ -124,14 +146,17 @@ def handle(conn, peer):
 
 
 def main():
-    global DNS_REPLY
+    global DNS_REPLY, HEALTH_REPLY
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=1080)
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--dns-reply", action="store_true",
                         help="answer TCP DNS on port 53 locally instead of connecting out")
+    parser.add_argument("--health-reply", action="store_true",
+                        help="answer HTTP health probes on port 80 locally")
     args = parser.parse_args()
     DNS_REPLY = args.dns_reply
+    HEALTH_REPLY = args.health_reply
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((args.bind, args.port))

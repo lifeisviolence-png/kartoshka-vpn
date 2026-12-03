@@ -5,9 +5,9 @@ const plugin = (command, args = {}) => invoke(`plugin:vpn|${command}`, args);
 
 /**
  * Android side of the bridge. It talks only to tauri-plugin-vpn: the service
- * receives a complete Xray config. Its only TCP listener is the loopback
- * health-check inbound with a random port and password; there is no control
- * port and no user-facing proxy.
+ * receives a complete Xray config. The health-check inbound is a Unix-domain
+ * socket in the app-private directory (mode 0600); the application opens no
+ * TCP listener and has no control port or user-facing proxy.
  */
 export const androidBridge = {
   isAndroid: true,

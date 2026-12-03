@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Android Phase 1.5 emulator test.
+# Android Phase 1.6 emulator test.
 #
 # Full mode (API 34): explicit debug-only start, TUN traffic through Xray, only
-# the loopback health listener, IPv4/IPv6 routes, notification without the node name,
-# Home survival, DNS end-to-end through the built-in DoH module and the proxy
-# outbound, neutral auto-mode notification, POST_NOTIFICATIONS denial,
-# network-change recovery, a soft core restart after three failed health probes,
-# always-on restart, onRevoke via a second VpnService, shortcut and tile.
+# a private Unix-domain health socket (no TCP listener), IPv4/IPv6 routes,
+# notification without the node name, Home survival, DNS end-to-end through the
+# built-in DoH module and the proxy outbound, neutral auto-mode notification,
+# POST_NOTIFICATIONS denial, fast network-change recovery, a soft core restart
+# after failed health probes, CDP-driven real UI, always-on restart after kill,
+# onRevoke via a second VpnService, shortcut and tile.
 #
-# Smoke mode (API 30/35/36): install, explicit start, TUN, no listeners,
+# Smoke mode (API 30/35/36): install, explicit start, TUN, no TCP listeners,
 # notification, stop. API 30 additionally checks that the local-network switch
 # is shown as unavailable instead of being silently ignored.
 set -euo pipefail
@@ -24,9 +25,14 @@ MODE="${KPV_TEST_MODE:-full}"
 LOCAL_NETWORK_TEST="${KPV_LOCAL_NETWORK_TEST:-0}"
 REBOOT_TEST="${KPV_REBOOT_TEST:-0}"
 SOCKS_PORT="${KPV_SOCKS_PORT:-1080}"
+XRAY_BIN="${KPV_XRAY_BIN:-/tmp/xray}"
+UI_TEST="${KPV_UI_TEST:-0}"
 LOG_8080="/tmp/kpv-http-8080.log"
 LOG_8081="/tmp/kpv-http-8081.log"
 SOCKS_LOG="/tmp/kpv-socks.log"
+UI_LOG="/tmp/kpv-ui-cdp.log"
+UI_SHOT="/tmp/kpv-ui-cdp.png"
+VLESS_LOG="/tmp/kpv-vless.log"
 RESPONSE="/tmp/kpv-response.txt"
 CLIENT_ERR="/tmp/kpv-client.err"
 LOGCAT="/tmp/kpv-logcat.txt"
@@ -38,10 +44,14 @@ test -f "$APK"
 if [ "$MODE" = "full" ]; then
   test -f "$PROBE_APK" || { echo "ERROR: probe APK is required in full mode: $PROBE_APK"; exit 1; }
 fi
+if [ "$UI_TEST" = "1" ]; then
+  test -x "$XRAY_BIN" || { echo "ERROR: Xray binary is required for the UI test: $XRAY_BIN"; exit 1; }
+fi
 
 PID_8080=""
 PID_8081=""
 PID_SOCKS=""
+PID_XRAY=""
 cleanup() {
   timeout 30 adb logcat -d -s KPV_PHASE1:* >"$LOGCAT" 2>&1 || true
   timeout 30 adb logcat -d -s KPV_PROBE:* >>"$LOGCAT" 2>&1 || true
@@ -53,9 +63,11 @@ cleanup() {
   timeout 30 adb shell settings delete secure always_on_vpn_app >/dev/null 2>&1 || true
   timeout 30 adb shell settings delete secure always_on_vpn_lockdown >/dev/null 2>&1 || true
   timeout 30 adb reverse --remove tcp:8081 >/dev/null 2>&1 || true
+  timeout 30 adb forward --remove tcp:9222 >/dev/null 2>&1 || true
   if [ -n "$PID_8080" ]; then kill "$PID_8080" 2>/dev/null || true; fi
   if [ -n "$PID_8081" ]; then kill "$PID_8081" 2>/dev/null || true; fi
   if [ -n "$PID_SOCKS" ]; then kill "$PID_SOCKS" 2>/dev/null || true; fi
+  if [ -n "$PID_XRAY" ]; then kill "$PID_XRAY" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
 
@@ -63,6 +75,40 @@ logcat_clear() { timeout 30 adb logcat -c >/dev/null 2>&1 || true; }
 logcat_has() { timeout 30 adb logcat -d -s KPV_PHASE1:* 2>/dev/null | grep -q "$1"; }
 probe_log_has() { timeout 30 adb logcat -d -s KPV_PROBE:* 2>/dev/null | grep -q "$1"; }
 service_running() { timeout 30 adb shell dumpsys activity services "$PKG" 2>/dev/null | grep -q 'KartoshkaVpnService'; }
+
+app_uid() {
+  local uid
+  uid="$(timeout 30 adb shell pm list packages -U "$PKG" 2>/dev/null \
+    | tr -d '\r' | awk -v p="package:$PKG" '$1 == p { for (i = 1; i <= NF; i++) if ($i ~ /^uid:/) { sub(/^uid:/, "", $i); print $i; exit } }')"
+  if [ -z "$uid" ]; then
+    uid="$(timeout 30 adb shell dumpsys package "$PKG" 2>/dev/null \
+      | tr -d '\r' | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)"
+  fi
+  printf '%s' "$uid"
+}
+
+assert_no_tcp_listeners() {
+  local state="$1" uid tcp tcp6
+  uid="$(app_uid)"
+  if [ -z "$uid" ]; then echo 'ERROR: cannot read app uid'; exit 1; fi
+  tcp="$(timeout 30 adb shell 'cat /proc/net/tcp 2>/dev/null' | awk -v uid="$uid" '$8 == uid && $4 == "0A" {print}')"
+  tcp6="$(timeout 30 adb shell 'cat /proc/net/tcp6 2>/dev/null' | awk -v uid="$uid" '$8 == uid && $4 == "0A" {print}')"
+  if [ -n "$tcp$tcp6" ]; then
+    echo "ERROR: app owns a TCP LISTEN socket (state=$state uid=$uid):"
+    printf '%s\n%s\n' "$tcp" "$tcp6"
+    exit 1
+  fi
+  echo "NO_TCP_LISTEN_OK state=$state uid=$uid"
+}
+
+wait_health_probe_start() {
+  local limit="${1:-30}"
+  for _ in $(seq 1 "$limit"); do
+    if logcat_has 'health probe start endpoint='; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
 
 wait_tunnel() {
   local limit="${1:-120}"
@@ -346,7 +392,7 @@ python3 -u -m http.server 8080 --bind 0.0.0.0 >"$LOG_8080" 2>&1 &
 PID_8080=$!
 python3 -u -m http.server 8081 --bind 127.0.0.1 >"$LOG_8081" 2>&1 &
 PID_8081=$!
-python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply >"$SOCKS_LOG" 2>&1 &
+python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
 PID_SOCKS=$!
 sleep 1
 timeout 30 adb reverse tcp:8081 tcp:8081
@@ -380,31 +426,17 @@ timeout 30 adb shell ip -6 route show table all | grep -qE 'default( via [^ ]+)?
 timeout 30 adb shell ip route get 1.1.1.1 | grep -q 'dev tun0'
 timeout 30 adb shell ip -6 route get 2606:4700:4700::1111 | grep -q 'dev tun0'
 
-echo '--- only the loopback health listener may be open ---'
-APP_UID="$(timeout 30 adb shell cmd package list packages -U "$PKG" 2>/dev/null \
-  | tr -d '\r' | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)"
-if [ -z "$APP_UID" ]; then
-  APP_UID="$(timeout 30 adb shell dumpsys package "$PKG" 2>/dev/null \
-    | tr -d '\r' | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)"
-fi
-if [ -z "$APP_UID" ]; then echo 'ERROR: cannot read app uid'; exit 1; fi
-LISTENERS="$(timeout 30 adb shell 'cat /proc/net/tcp 2>/dev/null' | awk -v uid="$APP_UID" '$8 == uid && $4 == "0A" {print}')"
-BAD_LISTENERS="$(awk '$2 !~ /^0100007F:/ {print}' <<<"$LISTENERS")"
-if [ -n "$BAD_LISTENERS" ]; then
-  echo "ERROR: app owns a non-loopback listening TCP socket (uid $APP_UID):"
-  echo "$BAD_LISTENERS"
+echo '--- no TCP listener is allowed in any state ---'
+assert_no_tcp_listeners 'connected'
+logcat_clear
+if ! wait_health_probe_start 30; then
+  echo 'ERROR: health probe did not run; cannot verify the during-health-check state'
+  timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
   exit 1
 fi
-LOOPBACK_LISTENERS="$(awk '$2 ~ /^0100007F:/ {print}' <<<"$LISTENERS")"
-if [ -z "$LOOPBACK_LISTENERS" ]; then
-  echo "ERROR: health listener on 127.0.0.1 is missing (uid $APP_UID)"
-  exit 1
-fi
-if timeout 30 adb shell 'cat /proc/net/tcp6 2>/dev/null' | awk -v uid="$APP_UID" '$8 == uid && $4 == "0A" {print}' | grep -q .; then
-  echo "ERROR: app owns a listening TCP6 socket (uid $APP_UID)"
-  exit 1
-fi
-echo "HEALTH_LOOPBACK_LISTENER_OK uid=$APP_UID count=$(wc -l <<<"$LOOPBACK_LISTENERS")"
+assert_no_tcp_listeners 'during-health-check'
+timeout 30 adb logcat -d -s KPV_PHASE1:* | grep -q 'health probe ok endpoint='
+echo 'HEALTH_UNIX_SOCKET_OK'
 
 echo '--- notification ---'
 NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
@@ -477,6 +509,7 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- auto-mode notification is neutral ---'
   ensure_started "$DNS_CONFIG" --ez autoMode true --es country 'Германия' --es nodeLabel 'Secret Node'
+  assert_no_tcp_listeners 'auto-mode'
   NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
   if ! grep -q 'Авто-режим' <<<"$NOTIF"; then
     echo 'ERROR: auto-mode notification does not say «Авто-режим»'
@@ -560,7 +593,6 @@ if [ "$MODE" = "full" ]; then
   echo '--- network change: airplane mode off/on ---'
   ensure_started "$DNS_CONFIG"
   logcat_clear
-  NET_START=$(date +%s)
   if timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; then
     echo 'airplane mode enabled'
     sleep 12
@@ -571,24 +603,38 @@ if [ "$MODE" = "full" ]; then
     sleep 12
     timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
   fi
-  sleep 8
+  # Measure from the moment the network is restored, not from the start of the
+  # deliberate 12-second outage.
+  logcat_clear
+  NET_START=$(date +%s)
   RECOVERED=0
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 25); do
     timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action dns >/dev/null 2>&1 || true
-    sleep 5
+    sleep 1
     if probe_log_has 'PROBE_DNS_OK.*rcode=0.*answers=[1-9]'; then RECOVERED=1; break; fi
   done
   NET_END=$(date +%s)
-  echo "NETWORK_RECOVERY_SECONDS=$((NET_END - NET_START))"
+  NETWORK_SECONDS=$((NET_END - NET_START))
+  echo "NETWORK_RECOVERY_SECONDS=$NETWORK_SECONDS"
   if [ "$RECOVERED" != 1 ]; then
     echo 'ERROR: a DNS query through the tunnel did not recover after the network change'
     timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -100
+    exit 1
+  fi
+  if ! logcat_has 'fast health checks started'; then
+    echo 'ERROR: a network change did not start the fast health-check series'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -80
     exit 1
   fi
   if logcat_has 'core restarted'; then
     echo 'NETWORK_CHANGE_CORE_RESTARTED'
   else
     echo 'NETWORK_CHANGE_CORE_KEPT'
+  fi
+  if [ "$NETWORK_SECONDS" -gt "${KPV_NETWORK_RECOVERY_LIMIT:-15}" ]; then
+    echo "ERROR: network recovery took ${NETWORK_SECONDS}s, limit is ${KPV_NETWORK_RECOVERY_LIMIT:-15}s"
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -80
+    exit 1
   fi
   timeout 30 adb shell ip addr show tun0 | grep -q '10.8.0.2'
   echo 'NETWORK_CHANGE_OK'
@@ -611,6 +657,7 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- health check: three failures restart the core ---'
   ensure_started "$DNS_CONFIG"
+  assert_no_tcp_listeners 'before-health-failure'
   kill "$PID_SOCKS" 2>/dev/null || true
   PID_SOCKS=""
   logcat_clear
@@ -626,7 +673,8 @@ if [ "$MODE" = "full" ]; then
     exit 1
   fi
   echo 'HEALTH_RESTART_OK'
-  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply >"$SOCKS_LOG" 2>&1 &
+  assert_no_tcp_listeners 'after-health-restart'
+  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
   PID_SOCKS=$!
   RECOVERED=0
   for _ in $(seq 1 90); do
@@ -640,6 +688,57 @@ if [ "$MODE" = "full" ]; then
     exit 1
   fi
   echo 'HEALTH_RECOVERY_OK'
+
+  if [ "$UI_TEST" = "1" ]; then
+    echo '--- real UI over CDP: import, connect, TUN traffic, disconnect ---'
+    timeout 30 adb shell am force-stop "$PKG" || true
+    timeout 30 adb shell pm clear "$PKG" || true
+    set_vpn_appop "$PKG" allow
+    : > "$LOG_8080"
+    : > "$LOG_8081"
+    UI_UUID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    cat > /tmp/kpv-vless.json <<EOF
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [{
+    "tag": "vless-in",
+    "listen": "0.0.0.0",
+    "port": 18443,
+    "protocol": "vless",
+    "settings": {"clients": [{"id": "$UI_UUID"}], "decryption": "none"}
+  }],
+  "outbounds": [{
+    "tag": "direct",
+    "protocol": "freedom",
+    "settings": {"redirect": "127.0.0.1:8081"}
+  }]
+}
+EOF
+    "$XRAY_BIN" run -config /tmp/kpv-vless.json >"$VLESS_LOG" 2>&1 &
+    PID_XRAY=$!
+    sleep 2
+    timeout 60 adb shell am start -n "$ACTIVITY" || true
+    sleep 8
+    if ! KPV_UI_NODE_LINK="vless://${UI_UUID}@10.0.2.2:18443?encryption=none&security=none&type=tcp#UI-Test" \
+      KPV_UI_SCREENSHOT="$UI_SHOT" node scripts/android-phase16-ui-cdp.mjs >"$UI_LOG" 2>&1; then
+      echo 'ERROR: real UI CDP test failed'
+      cat "$UI_LOG" || true
+      exit 1
+    fi
+    cat "$UI_LOG"
+    grep -q 'UI_CDP_OK' "$UI_LOG"
+    kill "$PID_XRAY" 2>/dev/null || true
+    PID_XRAY=""
+    assert_no_tcp_listeners 'after-ui-disconnect'
+    echo 'UI_CDP_E2E_OK'
+    timeout 30 adb shell pm clear "$PKG" || true
+    set_vpn_appop "$PKG" allow
+    if [ "$API_LEVEL" -ge 33 ]; then
+      timeout 30 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+    fi
+  else
+    echo 'UI_CDP_UNVERIFIED: KPV_UI_TEST is not enabled'
+  fi
 
   echo '--- onRevoke: second VpnService takes over ---'
   ensure_started "$CONFIG"
@@ -754,55 +853,90 @@ if [ "$MODE" = "full" ]; then
     echo 'ALWAYS_ON_REBOOT_UNVERIFIED: KPV_REBOOT_TEST is not enabled'
   fi
 
-  echo '--- always-on: process kill after boot configuration ---'
+  echo '--- always-on: process kill and am crash ---'
   timeout 30 adb shell input keyevent 3
   sleep 2
   timeout 60 adb root >/dev/null 2>&1 || true
   timeout 60 adb wait-for-device
   sleep 2
-  logcat_clear
-  APP_PID="$(timeout 30 adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
-  if [ -n "$APP_PID" ]; then
-    if ! timeout 30 adb shell kill -9 "$APP_PID"; then
-      echo 'kill -9 failed; falling back to am force-stop'
-      timeout 30 adb shell am force-stop "$PKG" || true
+  ensure_started "$CONFIG"
+  sleep 3
+  ALWAYS_ON_UID="$(app_uid)"
+  {
+    echo "setting=$(timeout 30 adb shell settings get secure always_on_vpn_app 2>/dev/null | tr -d '\r')"
+    echo "lockdown=$(timeout 30 adb shell settings get secure always_on_vpn_lockdown 2>/dev/null | tr -d '\r')"
+    echo "uid=$ALWAYS_ON_UID"
+    timeout 30 adb shell dumpsys vpn 2>&1 || true
+  } > /tmp/kpv-always-on-before-kill.txt 2>&1 || true
+  if ! logcat_has 'alwaysOn=true'; then
+    echo 'ERROR: always-on setting is not visible to the service'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
+    exit 1
+  fi
+
+  always_on_restart_after_kill() {
+    local label="$1" method="$2" pid start elapsed
+    pid="$(timeout 30 adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+    if [ -z "$pid" ]; then
+      echo "ERROR: cannot find app pid before $label"
+      return 1
     fi
-  else
-    timeout 30 adb shell am force-stop "$PKG" || true
-  fi
-  sleep 2
-  if [ -n "$APP_PID" ]; then
-    if timeout 30 adb shell pidof "$PKG" 2>/dev/null | tr ' ' '\n' | grep -qx "$APP_PID"; then
-      echo 'ERROR: the app process is still alive after the kill'
-      exit 1
+    logcat_clear
+    if [ "$method" = 'kill' ]; then
+      if ! timeout 30 adb shell kill -9 "$pid"; then
+        echo "ERROR: $label command failed"
+        return 1
+      fi
+    elif ! timeout 30 adb shell am crash "$PKG"; then
+      echo "ERROR: $label command failed"
+      return 1
     fi
-  fi
-  # Android evaluates always-on VPN on boot, user start and network changes,
-  # not as a death monitor for an arbitrary process kill. The boot path above
-  # has loaded the setting into VpnManager; now trigger the same network event
-  # a real phone sees when Wi-Fi comes back.
-  sleep 10
-  ALWAYS_ON=0
-  if logcat_has 'tunnel started fd='; then ALWAYS_ON=1; fi
-  if [ "$ALWAYS_ON" != 1 ]; then
-    echo 'ALWAYS_ON_NETWORK_TRIGGER: toggling airplane mode after process kill'
-    timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
-    sleep 3
-    timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
-  fi
-  for _ in $(seq 1 80); do
-    if logcat_has 'tunnel started fd='; then ALWAYS_ON=1; break; fi
     sleep 2
-  done
-  if [ "$ALWAYS_ON" = 1 ]; then
-    service_running
+    if timeout 30 adb shell pidof "$PKG" 2>/dev/null | tr ' ' '\n' | grep -qx "$pid"; then
+      echo "ERROR: the app process is still alive after $label"
+      return 1
+    fi
+    start=$(date +%s)
+    for _ in $(seq 1 120); do
+      if service_running && logcat_has 'tunnel started fd='; then
+        elapsed=$(( $(date +%s) - start ))
+        echo "ALWAYS_ON_${label}_SECONDS=$elapsed"
+        if ! logcat_has 'onStartCommand action=null alwaysOn=true' &&
+          ! logcat_has 'onBind starting always-on tunnel'; then
+          echo "ERROR: $label restart used neither the null-intent nor the onBind always-on path"
+          return 1
+        fi
+        if ! logcat_has 'onBind action=android.net.VpnService'; then
+          echo "ERROR: $label restart did not bind android.net.VpnService"
+          return 1
+        fi
+        timeout 30 adb shell dumpsys vpn > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
+        if ! grep -q "$PKG" "/tmp/kpv-always-on-${label}.txt"; then
+          echo "ERROR: dumpsys vpn does not list $PKG after $label"
+          return 1
+        fi
+        return 0
+      fi
+      sleep 1
+    done
+    echo "ERROR: always-on did not restart after $label within 120s"
+    timeout 30 adb shell dumpsys vpn > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -100
+    return 1
+  }
+
+  if always_on_restart_after_kill 'KILL' kill; then
     echo 'ALWAYS_ON_KILL_OK'
   else
-    # Android 14 does not treat an arbitrary SIGKILL as an always-on trigger:
-    # VpnManagerService restarts always-on on boot/user start, not on process
-    # death. The boot path above is the verified guarantee; do not turn this
-    # platform limitation into a false claim or a red CI.
-    echo 'ALWAYS_ON_KILL_UNVERIFIED: Android did not restart the service after SIGKILL'
+    echo 'ALWAYS_ON_KILL_FAILED'
+    exit 1
+  fi
+  # The second method must also be a process kill, never force-stop.
+  if always_on_restart_after_kill 'CRASH' crash; then
+    echo 'ALWAYS_ON_CRASH_OK'
+  else
+    echo 'ALWAYS_ON_CRASH_FAILED'
+    exit 1
   fi
 
   echo '--- quick settings tile (best effort) ---'

@@ -2,6 +2,7 @@ package com.plugin.vpn
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -57,6 +58,10 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private var pendingConnect: ConnectArgs? = null
 
     override fun load(webView: WebView) {
+        if ((activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+            Log.i(TAG, "WebView debugging enabled for debug build")
+        }
         registerToggleShortcut()
         // No automatic tunnel start here. Phase 0 did this for the CI spike;
         // production connects only after an explicit UI/tile/shortcut action.
