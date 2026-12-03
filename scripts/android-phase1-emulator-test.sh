@@ -631,6 +631,8 @@ if [ "$MODE" = "full" ]; then
       exit 1
     fi
     timeout 30 adb shell wm dismiss-keyguard || true
+    # Do not let a pre-reboot "tunnel started" line satisfy the check.
+    logcat_clear
     REBOOTED=0
     for _ in $(seq 1 120); do
       if service_running && logcat_has 'tunnel started fd='; then REBOOTED=1; break; fi
