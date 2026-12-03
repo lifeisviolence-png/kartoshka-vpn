@@ -119,6 +119,15 @@ wait_health_probe_ok() {
   return 1
 }
 
+wait_fast_health_start() {
+  local limit="${1:-15}"
+  for _ in $(seq 1 "$limit"); do
+    if logcat_has 'fast health checks started'; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
 wait_tunnel() {
   local limit="${1:-120}"
   for _ in $(seq 1 "$limit"); do
@@ -608,17 +617,21 @@ if [ "$MODE" = "full" ]; then
   # Clear before the outage so the fast-check logs emitted while the network
   # comes back are still in the buffer when the recovery is measured.
   logcat_clear
-  if timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; then
-    echo 'airplane mode enabled'
-    sleep 12
-    NET_START=$(date +%s)
-    timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
-  else
-    echo 'airplane-mode command unavailable; using svc wifi'
-    timeout 30 adb shell svc wifi disable >/dev/null 2>&1 || true
+  # Toggle Wi-Fi, not only airplane mode: the emulator keeps virtio-wifi up in
+  # airplane mode, so the default network may never change and no callback is
+  # delivered. `svc wifi disable` removes the default network, which is the
+  # event the service must handle. Airplane mode remains the fallback.
+  if timeout 30 adb shell svc wifi disable >/dev/null 2>&1; then
+    echo 'wifi disabled'
     sleep 12
     NET_START=$(date +%s)
     timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
+  else
+    echo 'svc wifi unavailable; using airplane mode'
+    timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
+    sleep 12
+    NET_START=$(date +%s)
+    timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
   fi
   # Measure from the moment the network is restored, not from the start of the
   # deliberate 12-second outage. The probe is a TCP connect through tun0 to the
@@ -640,7 +653,7 @@ if [ "$MODE" = "full" ]; then
     timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -100
     exit 1
   fi
-  if ! logcat_has 'fast health checks started'; then
+  if ! wait_fast_health_start 15; then
     echo 'ERROR: a network change did not start the fast health-check series'
     timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -80
     exit 1
@@ -901,6 +914,12 @@ EOF
     echo "uid=$ALWAYS_ON_UID"
     timeout 30 adb shell dumpsys vpn 2>&1 || true
   } > /tmp/kpv-always-on-before-kill.txt 2>&1 || true
+  if ! logcat_has 'alwaysOn=true' && ! logcat_has 'always-on confirmed=true'; then
+    for _ in $(seq 1 30); do
+      if logcat_has 'always-on confirmed=true'; then break; fi
+      sleep 1
+    done
+  fi
   if ! logcat_has 'alwaysOn=true' && ! logcat_has 'always-on confirmed=true'; then
     echo 'ERROR: always-on setting is not visible to the service'
     timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
