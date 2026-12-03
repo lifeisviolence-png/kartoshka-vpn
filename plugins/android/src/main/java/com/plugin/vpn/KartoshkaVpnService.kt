@@ -129,6 +129,8 @@ class KartoshkaVpnService : VpnService() {
     @Volatile private var restartAttempts = 0
     private var lastBundleJson: String? = null
     private var underlyingNetwork: Network? = null
+    private val activeUnderlyingNetworks =
+        java.util.Collections.synchronizedSet(mutableSetOf<Network>())
     private var connectivity: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkMonitorCallback: ConnectivityManager.NetworkCallback? = null
@@ -184,7 +186,7 @@ class KartoshkaVpnService : VpnService() {
             }
             healthChecking = true
             Thread({
-                if (underlyingNetwork == null) {
+                if (activeUnderlyingNetworks.isEmpty()) {
                     // Airplane mode is not a core failure: wait for the
                     // network callback instead of burning the restart budget.
                     Log.w(TAG, "health check skipped: no active network")
@@ -698,6 +700,7 @@ class KartoshkaVpnService : VpnService() {
             manager.activeNetwork?.let { setUnderlyingNetworks(arrayOf(it)) }
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    activeUnderlyingNetworks.add(network)
                     val previous = underlyingNetwork
                     underlyingNetwork = network
                     setUnderlyingNetworks(arrayOf(network))
@@ -712,9 +715,10 @@ class KartoshkaVpnService : VpnService() {
                 }
 
                 override fun onLost(network: Network) {
+                    activeUnderlyingNetworks.remove(network)
                     if (underlyingNetwork == network) {
-                        underlyingNetwork = null
-                        setUnderlyingNetworks(null)
+                        underlyingNetwork = activeUnderlyingNetworks.firstOrNull()
+                        setUnderlyingNetworks(underlyingNetwork?.let { arrayOf(it) })
                         Log.i(TAG, "underlying network lost; starting fast checks")
                         if (running) startFastHealthChecks("onLost")
                     }
@@ -730,14 +734,16 @@ class KartoshkaVpnService : VpnService() {
             // series on every real underlying change.
             val monitor = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    activeUnderlyingNetworks.add(network)
                     underlyingNetwork = network
                     Log.i(TAG, "underlying network available (monitor)")
                     if (running) startFastHealthChecks("underlying-available")
                 }
 
                 override fun onLost(network: Network) {
+                    activeUnderlyingNetworks.remove(network)
                     if (underlyingNetwork == network) {
-                        underlyingNetwork = null
+                        underlyingNetwork = activeUnderlyingNetworks.firstOrNull()
                     }
                     Log.i(TAG, "underlying network lost (monitor)")
                     if (running) startFastHealthChecks("underlying-lost")
@@ -767,6 +773,7 @@ class KartoshkaVpnService : VpnService() {
         }
         networkCallback = null
         networkMonitorCallback = null
+        activeUnderlyingNetworks.clear()
     }
 
     @Synchronized
