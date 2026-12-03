@@ -75,6 +75,10 @@ logcat_clear() { timeout 30 adb logcat -c >/dev/null 2>&1 || true; }
 logcat_has() { timeout 30 adb logcat -d -s KPV_PHASE1:* 2>/dev/null | grep -q "$1"; }
 probe_log_has() { timeout 30 adb logcat -d -s KPV_PROBE:* 2>/dev/null | grep -q "$1"; }
 service_running() { timeout 30 adb shell dumpsys activity services "$PKG" 2>/dev/null | grep -q 'KartoshkaVpnService'; }
+start_socks_server() {
+  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
+  PID_SOCKS=$!
+}
 
 # Android 12+ registers VpnManagerService as "vpn_management"; older images
 # expose the same state as "vpn". Do not let the service name difference turn
@@ -139,6 +143,15 @@ wait_health_probe_ok() {
   local limit="${1:-20}"
   for _ in $(seq 1 "$limit"); do
     if logcat_has 'health probe ok endpoint='; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+wait_health_endpoint() {
+  local endpoint="$1" limit="${2:-75}"
+  for _ in $(seq 1 "$limit"); do
+    if logcat_has "health probe ok endpoint=$endpoint"; then return 0; fi
     sleep 1
   done
   return 1
@@ -435,8 +448,7 @@ python3 -u -m http.server 8080 --bind 0.0.0.0 >"$LOG_8080" 2>&1 &
 PID_8080=$!
 python3 -u scripts/android-test-http-8081.py --bind 127.0.0.1 --port 8081 >"$LOG_8081" 2>&1 &
 PID_8081=$!
-python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
-PID_SOCKS=$!
+start_socks_server
 sleep 1
 timeout 30 adb reverse tcp:8081 tcp:8081
 adb push scripts/android-phase0-http-client.sh "$CLIENT" >/dev/null
@@ -485,6 +497,24 @@ if ! wait_health_probe_ok 20; then
   exit 1
 fi
 echo 'HEALTH_UNIX_SOCKET_OK'
+
+echo '--- both generate_204 endpoints ---'
+HEALTH_ENDPOINTS=0
+for endpoint in connectivitycheck.gstatic.com clients3.google.com; do
+  if wait_health_endpoint "$endpoint" 75; then
+    echo "HEALTH_ENDPOINT_OK endpoint=$endpoint"
+    HEALTH_ENDPOINTS=$((HEALTH_ENDPOINTS + 1))
+  else
+    echo "HEALTH_ENDPOINT_UNVERIFIED endpoint=$endpoint"
+  fi
+done
+if [ "$HEALTH_ENDPOINTS" -eq 2 ]; then
+  echo 'HEALTH_ENDPOINTS_OK'
+else
+  # Liveness is intentionally "at least one endpoint"; a blocked endpoint
+  # must not turn a working tunnel into a test failure.
+  echo "HEALTH_ENDPOINTS_PARTIAL count=$HEALTH_ENDPOINTS"
+fi
 
 echo '--- notification ---'
 NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
@@ -710,6 +740,81 @@ if [ "$MODE" = "full" ]; then
   timeout 30 adb shell ip addr show tun0 | grep -q '10.8.0.2'
   echo 'NETWORK_CHANGE_OK'
 
+  echo '--- network fast health: two failures restart the core ---'
+  ensure_started "$DNS_CONFIG"
+  logcat_clear
+  timeout 30 adb shell svc wifi disable >/dev/null 2>&1 || true
+  timeout 30 adb shell svc data disable >/dev/null 2>&1 || true
+  sleep 10
+  # With no underlying network the health runnable skips instead of burning
+  # failures. Remove the proxy now, then restore the network: the onAvailable
+  # fast series gets two clean failures and must restart the core.
+  if [ -n "$PID_SOCKS" ]; then
+    kill "$PID_SOCKS" 2>/dev/null || true
+    wait "$PID_SOCKS" 2>/dev/null || true
+    PID_SOCKS=""
+  fi
+  logcat_clear
+  timeout 30 adb shell svc data enable >/dev/null 2>&1 || true
+  timeout 30 adb shell svc wifi enable >/dev/null 2>&1 || true
+  FAST_START=$(date +%s)
+  FAST_CHECKS=0
+  for _ in $(seq 1 30); do
+    if logcat_has 'fast health checks started'; then FAST_CHECKS=1; break; fi
+    sleep 1
+  done
+  if [ "$FAST_CHECKS" != 1 ]; then
+    echo 'ERROR: network change did not start the fast health series'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -100
+    exit 1
+  fi
+  echo 'NETWORK_FAST_CHECKS_OK'
+
+  FAST_RESTART=0
+  for _ in $(seq 1 90); do
+    if logcat_has 'fast health failed twice; restarting core' &&
+      logcat_has 'restarting core (network)'; then
+      FAST_RESTART=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$FAST_RESTART" != 1 ]; then
+    echo 'ERROR: two fast health failures did not restart the core'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -120
+    exit 1
+  fi
+  echo 'NETWORK_FAST_TWO_FAILURES_OK'
+
+  # Restore the proxy immediately after the restart was requested. The core
+  # restart itself must complete, and the next fast probes must recover.
+  start_socks_server
+  sleep 1
+  CORE_RESTARTED=0
+  for _ in $(seq 1 60); do
+    if logcat_has 'core restarted'; then CORE_RESTARTED=1; break; fi
+    sleep 1
+  done
+  if [ "$CORE_RESTARTED" != 1 ]; then
+    echo 'ERROR: core did not report a restart after the network fast-check failures'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -120
+    exit 1
+  fi
+  FAST_RECOVERED=0
+  for _ in $(seq 1 60); do
+    if logcat_has 'health probe recovered'; then FAST_RECOVERED=1; break; fi
+    sleep 1
+  done
+  if [ "$FAST_RECOVERED" != 1 ]; then
+    echo 'ERROR: health probe did not recover after the network fast restart'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -120
+    exit 1
+  fi
+  timeout 30 adb shell ip addr show tun0 | grep -q '10.8.0.2'
+  service_running
+  echo "NETWORK_FAST_RESTART_SECONDS=$(( $(date +%s) - FAST_START ))"
+  echo 'NETWORK_FAST_RESTART_OK'
+
   echo '--- excluded app: split tunnelling bypass after network change ---'
   ensure_started "$DNS_CONFIG" --es splitMode exclude --esa excludePackages "$PROBE_PKG"
   logcat_clear
@@ -745,8 +850,7 @@ if [ "$MODE" = "full" ]; then
   fi
   echo 'HEALTH_RESTART_OK'
   assert_no_tcp_listeners 'after-health-restart'
-  python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
-  PID_SOCKS=$!
+  start_socks_server
   RECOVERED=0
   for _ in $(seq 1 90); do
     if logcat_has 'health probe recovered'; then RECOVERED=1; break; fi
