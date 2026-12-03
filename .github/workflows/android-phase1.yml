@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feature/android-0.10-phase1
+      - feature/android-0.10-phase1-5
 
 permissions:
   contents: read
@@ -43,6 +43,10 @@ jobs:
           rustup target add x86_64-linux-android
           cargo install cargo-ndk --locked
       - run: pnpm install --frozen-lockfile
+      - name: Verify every test file is covered by a workflow
+        run: node scripts/check-test-coverage.mjs
+      - name: Verify DoH IP SAN certificates
+        run: python3 scripts/check-doh-san.py
       - name: Prepare generated Android project
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
@@ -130,6 +134,10 @@ jobs:
           sha256sum "$APK"
           unzip -l "$APK" | grep -E 'lib/.*\.so' || true
           bash scripts/check-16kb.sh "$APK" | tee /tmp/kpv-16kb.txt
+      - name: Verify release manifest
+        run: |
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          bash scripts/check-android-release-manifest.sh "$APK"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-phase1-release-size-${{ matrix.abi }}

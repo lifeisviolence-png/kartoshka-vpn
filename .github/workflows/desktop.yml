@@ -86,12 +86,12 @@ jobs:
             if (Test-Path (Join-Path $dir 'openssl.exe')) { $env:PATH = "$dir;$env:PATH"; break }
           }
           if (-not (Get-Command openssl.exe -ErrorAction SilentlyContinue)) { throw 'OpenSSL is required for real Xray TLS tests' }
-          node --test tests/xray-config.test.js tests/xray-proxy.integration.test.js
-          if ($LASTEXITCODE -ne 0) { throw "JavaScript Xray tests failed ($LASTEXITCODE)" }
-          node --test tests/frontend-regressions.test.js
-          if ($LASTEXITCODE -ne 0) { throw "Frontend regression tests failed ($LASTEXITCODE)" }
-          node --test tests/countries.test.js tests/state-model.test.js tests/i18n.test.js tests/version.test.js
-          if ($LASTEXITCODE -ne 0) { throw "Interface, state and version tests failed ($LASTEXITCODE)" }
+          # One command, no hand-maintained file list: every tests/*.test.js
+          # runs on Windows with the pinned Xray binary and OpenSSL available.
+          node --test tests/*.test.js
+          if ($LASTEXITCODE -ne 0) { throw "JavaScript tests failed ($LASTEXITCODE)" }
+      - name: Verify every test file is covered by a workflow
+        run: node scripts/check-test-coverage.mjs
       - name: Real Windows registry, watchdog crash and loopback Xray smoke
         shell: pwsh
         env:
