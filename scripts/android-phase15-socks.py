@@ -117,7 +117,14 @@ def handle(conn, peer):
             log(f"REJECT command={command} {host}:{port} peer={peer[0]}")
             conn.sendall(b"\x05\x07\x00\x01" + b"\x00" * 6)
             return
-        log(f"CONNECT {host}:{port} peer={peer[0]}")
+        original_host = host
+        # 10.0.2.2 is the emulator's alias for the host loopback. The app can
+        # reach it, but this stand runs on the host, where 10.0.2.2 is not a
+        # local address. Translate the alias exactly as the emulator NAT does,
+        # so a TCP probe through the tunnel reaches the real host HTTP server.
+        if host == "10.0.2.2":
+            host = "127.0.0.1"
+        log(f"CONNECT {original_host}:{port} peer={peer[0]} target={host}:{port}")
         if DNS_REPLY and port == 53:
             send_success(conn)
             answer_dns(conn)

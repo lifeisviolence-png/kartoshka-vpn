@@ -636,7 +636,7 @@ if [ "$MODE" = "full" ]; then
   NETWORK_SECONDS=$((NET_END - NET_START))
   echo "NETWORK_RECOVERY_SECONDS=$NETWORK_SECONDS"
   if [ "$RECOVERED" != 1 ]; then
-    echo 'ERROR: a DNS query through the tunnel did not recover after the network change'
+    echo 'ERROR: a TCP request through the tunnel did not recover after the network change'
     timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -100
     exit 1
   fi
