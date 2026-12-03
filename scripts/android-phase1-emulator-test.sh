@@ -626,6 +626,64 @@ if [ "$MODE" = "full" ]; then
   fi
   echo 'HEALTH_RECOVERY_OK'
 
+  echo '--- onRevoke: second VpnService takes over ---'
+  ensure_started "$CONFIG"
+  set_vpn_appop "$PKG" allow
+  # The probe is a separate package; pre-authorize its VPN consent so the
+  # system dialog cannot cancel the takeover while the screen is idle.
+  set_vpn_appop "$PROBE_PKG" allow
+  logcat_clear
+  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action vpn || true
+  confirm_consent_if_present || true
+  REVOKED=0
+  for _ in $(seq 1 45); do
+    if logcat_has 'VPN permission revoked'; then REVOKED=1; break; fi
+    sleep 2
+  done
+  if [ "$REVOKED" != 1 ]; then
+    echo 'ERROR: onRevoke was not called after the second VPN took over'
+    timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -80
+    exit 1
+  fi
+  wait_service_gone
+  if service_running; then
+    echo 'ERROR: service is still running after onRevoke'
+    exit 1
+  fi
+  NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
+  if ! grep -q 'VPN отключён другим приложением или пользователем' <<<"$NOTIF"; then
+    echo 'ERROR: revocation notification is missing'
+    exit 1
+  fi
+  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action stopvpn || true
+  echo 'ON_REVOKE_OK'
+
+  echo '--- reconnect after revocation requires consent ---'
+  set_vpn_appop "$PKG" deny
+  timeout 30 adb shell input keyevent 224 || true
+  timeout 30 adb shell wm dismiss-keyguard || true
+  logcat_clear
+  start_kpv "$CONFIG"
+  CONSENT=0
+  for _ in $(seq 1 20); do
+    if timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then CONSENT=1; break; fi
+    sleep 1
+  done
+  if [ "$CONSENT" != 1 ]; then
+    echo 'ERROR: reconnect after revocation did not request VPN consent'
+    exit 1
+  fi
+  # The system dialog itself is the proof that consent is required again.
+  # Do not depend on uiautomator tapping a system window: close the dialog by
+  # stopping the app, grant the test-only appop and verify the tunnel starts.
+  echo 'REVOKE_CONSENT_REQUIRED'
+  timeout 30 adb shell am force-stop "$PKG" || true
+  sleep 2
+  set_vpn_appop "$PKG" allow
+  start_kpv "$CONFIG"
+  wait_tunnel 120
+  echo 'REVOKE_CONSENT_OK'
+
   echo '--- always-on: settings ---'
   timeout 30 adb shell settings put secure always_on_vpn_app "$PKG"
   timeout 30 adb shell settings put secure always_on_vpn_lockdown 0
@@ -714,64 +772,6 @@ if [ "$MODE" = "full" ]; then
     # platform limitation into a false claim or a red CI.
     echo 'ALWAYS_ON_KILL_UNVERIFIED: Android did not restart the service after SIGKILL'
   fi
-
-  echo '--- onRevoke: second VpnService takes over ---'
-  ensure_started "$CONFIG"
-  set_vpn_appop "$PKG" allow
-  # The probe is a separate package; pre-authorize its VPN consent so the
-  # system dialog cannot cancel the takeover while the screen is idle.
-  set_vpn_appop "$PROBE_PKG" allow
-  logcat_clear
-  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action vpn || true
-  confirm_consent_if_present || true
-  REVOKED=0
-  for _ in $(seq 1 45); do
-    if logcat_has 'VPN permission revoked'; then REVOKED=1; break; fi
-    sleep 2
-  done
-  if [ "$REVOKED" != 1 ]; then
-    echo 'ERROR: onRevoke was not called after the second VPN took over'
-    timeout 30 adb logcat -d -s KPV_PHASE1:* -s KPV_PROBE:* | tail -80
-    exit 1
-  fi
-  wait_service_gone
-  if service_running; then
-    echo 'ERROR: service is still running after onRevoke'
-    exit 1
-  fi
-  NOTIF="$(timeout 30 adb shell dumpsys notification --noredact 2>/dev/null || true)"
-  if ! grep -q 'VPN отключён другим приложением или пользователем' <<<"$NOTIF"; then
-    echo 'ERROR: revocation notification is missing'
-    exit 1
-  fi
-  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action stopvpn || true
-  echo 'ON_REVOKE_OK'
-
-  echo '--- reconnect after revocation requires consent ---'
-  set_vpn_appop "$PKG" deny
-  timeout 30 adb shell input keyevent 224 || true
-  timeout 30 adb shell wm dismiss-keyguard || true
-  logcat_clear
-  start_kpv "$CONFIG"
-  CONSENT=0
-  for _ in $(seq 1 20); do
-    if timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then CONSENT=1; break; fi
-    sleep 1
-  done
-  if [ "$CONSENT" != 1 ]; then
-    echo 'ERROR: reconnect after revocation did not request VPN consent'
-    exit 1
-  fi
-  # The system dialog itself is the proof that consent is required again.
-  # Do not depend on uiautomator tapping a system window: close the dialog by
-  # stopping the app, grant the test-only appop and verify the tunnel starts.
-  echo 'REVOKE_CONSENT_REQUIRED'
-  timeout 30 adb shell am force-stop "$PKG" || true
-  sleep 2
-  set_vpn_appop "$PKG" allow
-  start_kpv "$CONFIG"
-  wait_tunnel 120
-  echo 'REVOKE_CONSENT_OK'
 
   echo '--- quick settings tile (best effort) ---'
   if timeout 30 adb shell cmd statusbar help 2>&1 | grep -q 'add-tile'; then
