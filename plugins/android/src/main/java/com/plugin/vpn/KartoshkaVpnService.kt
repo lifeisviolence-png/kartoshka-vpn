@@ -184,7 +184,7 @@ class KartoshkaVpnService : VpnService() {
             }
             healthChecking = true
             Thread({
-                if (connectivity?.activeNetwork == null) {
+                if (underlyingNetwork == null) {
                     // Airplane mode is not a core failure: wait for the
                     // network callback instead of burning the restart budget.
                     Log.w(TAG, "health check skipped: no active network")
@@ -730,11 +730,15 @@ class KartoshkaVpnService : VpnService() {
             // series on every real underlying change.
             val monitor = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    underlyingNetwork = network
                     Log.i(TAG, "underlying network available (monitor)")
                     if (running) startFastHealthChecks("underlying-available")
                 }
 
                 override fun onLost(network: Network) {
+                    if (underlyingNetwork == network) {
+                        underlyingNetwork = null
+                    }
                     Log.i(TAG, "underlying network lost (monitor)")
                     if (running) startFastHealthChecks("underlying-lost")
                 }
