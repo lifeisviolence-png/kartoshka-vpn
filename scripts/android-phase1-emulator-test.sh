@@ -213,6 +213,18 @@ start_kpv() {
 start_null() { timeout 60 adb shell "am start -n $TEST_ACTIVITY --ez nullStart true" || true; }
 stop_kpv() { timeout 60 adb shell "am start -n $TEST_ACTIVITY --ez stop true" || true; }
 
+set_vpn_appop() {
+  local package="$1" mode="$2" output
+  # The CLI accepts the full AppOps string; the short ACTIVATE_VPN spelling is
+  # not recognised by every emulator image and silently leaves the op default.
+  for op in android:activate_vpn ACTIVATE_VPN; do
+    output="$(timeout 30 adb shell appops set "$package" "$op" "$mode" 2>&1 | tr -d '\r' || true)"
+    echo "APPOP $package $op=$mode ${output:-ok}"
+  done
+  output="$(timeout 30 adb shell appops get "$package" android:activate_vpn 2>&1 | tr -d '\r' || true)"
+  echo "APPOP_STATE $package ${output:-unknown}"
+}
+
 ensure_started() {
   local config="$1"; shift
   stop_kpv || true
@@ -247,7 +259,7 @@ if [ "$installed" != 1 ]; then
   exit 1
 fi
 timeout 30 adb shell pm path "$PKG"
-timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN allow
+set_vpn_appop "$PKG" allow
 if [ "$API_LEVEL" -ge 33 ]; then
   timeout 30 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 fi
@@ -262,7 +274,7 @@ if [ "$MODE" = "full" ]; then
     echo 'ERROR: probe APK install failed'
     exit 1
   fi
-  timeout 30 adb shell appops set "$PROBE_PKG" ACTIVATE_VPN allow
+  set_vpn_appop "$PROBE_PKG" allow
   timeout 30 adb shell pm grant "$PROBE_PKG" android.permission.POST_NOTIFICATIONS || true
 fi
 
@@ -513,6 +525,10 @@ if [ "$MODE" = "full" ]; then
     echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: permission denial was not confirmed'
   else
     echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: notification hint was not found in the settings page'
+    if [ -s "$UI_XML" ]; then
+      echo 'POST_UI_TEXTS:'
+      grep -o 'text="[^"]*"' "$UI_XML" | sed 's/^text="//;s/"$//' | tail -40 || true
+    fi
   fi
   if [ "$POST_DENIED" = 1 ]; then
     echo 'POST_NOTIFICATIONS_RUNTIME_OK'
@@ -696,10 +712,10 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- onRevoke: second VpnService takes over ---'
   ensure_started "$CONFIG"
-  timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN allow
+  set_vpn_appop "$PKG" allow
   # The probe is a separate package; pre-authorize its VPN consent so the
   # system dialog cannot cancel the takeover while the screen is idle.
-  timeout 30 adb shell appops set "$PROBE_PKG" ACTIVATE_VPN allow
+  set_vpn_appop "$PROBE_PKG" allow
   logcat_clear
   timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action vpn || true
   confirm_consent_if_present || true
@@ -727,7 +743,7 @@ if [ "$MODE" = "full" ]; then
   echo 'ON_REVOKE_OK'
 
   echo '--- reconnect after revocation requires consent ---'
-  timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN deny
+  set_vpn_appop "$PKG" deny
   timeout 30 adb shell input keyevent 224 || true
   timeout 30 adb shell wm dismiss-keyguard || true
   logcat_clear
@@ -741,13 +757,16 @@ if [ "$MODE" = "full" ]; then
     echo 'ERROR: reconnect after revocation did not request VPN consent'
     exit 1
   fi
-  if confirm_consent_if_present; then
-    sleep 2
-    start_kpv "$CONFIG"
-  fi
+  # The system dialog itself is the proof that consent is required again.
+  # Do not depend on uiautomator tapping a system window: close the dialog by
+  # stopping the app, grant the test-only appop and verify the tunnel starts.
+  echo 'REVOKE_CONSENT_REQUIRED'
+  timeout 30 adb shell am force-stop "$PKG" || true
+  sleep 2
+  set_vpn_appop "$PKG" allow
+  start_kpv "$CONFIG"
   wait_tunnel 120
   echo 'REVOKE_CONSENT_OK'
-  timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN allow
 
   echo '--- quick settings tile (best effort) ---'
   if timeout 30 adb shell cmd statusbar help 2>&1 | grep -q 'add-tile'; then
