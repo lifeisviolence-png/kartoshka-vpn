@@ -150,8 +150,12 @@ class KartoshkaVpnService : VpnService() {
      */
     private val healthCheck: Runnable = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running) {
+                Log.w(TAG, "health check stopped: service is not running")
+                return
+            }
             if (restarting || healthChecking) {
+                Log.i(TAG, "health check deferred restarting=$restarting checking=$healthChecking")
                 handler.postDelayed(this, 5_000)
                 return
             }
@@ -160,6 +164,7 @@ class KartoshkaVpnService : VpnService() {
                 if (connectivity?.activeNetwork == null) {
                     // Airplane mode is not a core failure: wait for the
                     // network callback instead of burning the restart budget.
+                    Log.w(TAG, "health check skipped: no active network")
                     handler.post {
                         healthChecking = false
                         handler.removeCallbacks(healthCheck)
@@ -646,6 +651,7 @@ class KartoshkaVpnService : VpnService() {
     private fun connectionText(): String = if (activeAutoMode) "Авто-режим" else "Подключено"
 
     private fun startHealthChecks() {
+        Log.i(TAG, "health checks scheduled running=$running restarting=$restarting")
         handler.removeCallbacks(healthCheck)
         healthFailures = 0
         handler.postDelayed(healthCheck, 8_000)
