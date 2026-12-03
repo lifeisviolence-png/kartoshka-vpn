@@ -512,18 +512,23 @@ if [ "$MODE" = "full" ]; then
     exit 1
   fi
   timeout 60 adb shell am start -n "$ACTIVITY" || true
-  sleep 5
+  sleep 10
   POST_HINT=0
-  if tap_settings_nav; then
-    for _ in 1 2 3 4 5; do
-      timeout 30 adb shell input swipe 540 1900 540 600 250 >/dev/null 2>&1 || true
-      sleep 1
-      if dump_ui && grep -Eq 'Уведомления запрещены|Notifications are denied' "$UI_XML"; then
-        POST_HINT=1
-        break
-      fi
-    done
-  fi
+  for _attempt in 1 2 3; do
+    if tap_settings_nav; then
+      sleep 2
+      for _ in 1 2 3 4 5 6 7 8; do
+        timeout 30 adb shell input swipe 540 1900 540 600 250 >/dev/null 2>&1 || true
+        sleep 1
+        if dump_ui && grep -Eq 'Уведомления запрещены|Notifications are denied' "$UI_XML"; then
+          POST_HINT=1
+          break
+        fi
+      done
+    fi
+    if [ "$POST_HINT" = 1 ]; then break; fi
+    sleep 2
+  done
   if [ "$POST_HINT" = 1 ] && [ "$POST_DENIED" = 1 ]; then
     echo 'POST_NOTIFICATIONS_UI_HINT_OK'
   elif [ "$POST_DENIED" != 1 ]; then
@@ -666,7 +671,10 @@ if [ "$MODE" = "full" ]; then
   start_kpv "$CONFIG"
   CONSENT=0
   for _ in $(seq 1 20); do
-    if timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then CONSENT=1; break; fi
+    if timeout 30 adb shell dumpsys activity activities 2>/dev/null | grep -q 'com.android.vpndialogs' \
+      || timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then
+      CONSENT=1; break
+    fi
     sleep 1
   done
   if [ "$CONSENT" != 1 ]; then
