@@ -32,9 +32,10 @@
   `src-tauri/capabilities/default.json` добавлен `vpn:default`. Без этого UI
   не мог вызвать `android_info`, `android_connect` и другие команды. Добавлен
   тест `tests/plugin-permissions.test.js`.
-- CI: финальный Android-прогон `47060670114` (commit `614d95b`) и Desktop
-  builds `47060677743` зелёные; API 30/34/35/36, release-size x86_64 и
-  arm64-v8a, `RELEASE_MANIFEST_OK`, `16KB_ALIGNMENT_OK`.
+- CI: финальный Android-прогон `47063767832` (commit `74bf1a6`) и Desktop
+  builds `47063774607` зелёные; полный прогон на кодовом коммите `614d95b` —
+  `47060670114`. API 30/34/35/36, release-size x86_64 и arm64-v8a,
+  `RELEASE_MANIFEST_OK`, `16KB_ALIGNMENT_OK`.
 - Android-релиз не публиковался. Проверки на реальном телефоне, реальные
   VLESS Reality/XHTTP/Trojan/Hysteria2-серверы, DNS-утечки и внешний IP
   остаются в `docs/android-verification.md`.
