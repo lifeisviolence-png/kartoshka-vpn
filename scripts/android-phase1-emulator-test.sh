@@ -419,7 +419,7 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- POST_NOTIFICATIONS denied: tunnel must survive ---'
   timeout 30 adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
-  ensure_started "$CONFIG"
+  sleep 5
   if ! service_running; then
     echo 'ERROR: service stopped after POST_NOTIFICATIONS denial'
     exit 1
