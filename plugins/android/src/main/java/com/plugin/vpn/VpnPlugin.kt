@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
+import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import android.webkit.WebView
@@ -38,6 +39,7 @@ class ConnectArgs {
     var localNetwork: Boolean = false
     var nodeLabel: String? = null
     var country: String? = null
+    var autoMode: Boolean = false
 }
 
 @TauriPlugin
@@ -109,6 +111,35 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun status(invoke: Invoke) {
         invoke.resolve(statusObject())
+    }
+
+    @Command
+    fun info(invoke: Invoke) {
+        val result = JSObject()
+        val notificationsGranted = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            true
+        } else {
+            activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        result.put("sdkInt", Build.VERSION.SDK_INT)
+        result.put("notificationsGranted", notificationsGranted)
+        result.put("localNetworkSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun openNotificationSettings(invoke: Invoke) {
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            invoke.resolve(JSObject().put("opened", true))
+        } catch (error: Throwable) {
+            Log.w(TAG, "notification settings failed: ${error.javaClass.simpleName}")
+            invoke.reject(error.message ?: "notification settings unavailable")
+        }
     }
 
     @Command
@@ -230,6 +261,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 .putExtra(KartoshkaVpnService.EXTRA_LOCAL_NETWORK, args.localNetwork)
                 .putExtra(KartoshkaVpnService.EXTRA_NODE_LABEL, args.nodeLabel ?: "")
                 .putExtra(KartoshkaVpnService.EXTRA_COUNTRY, args.country ?: "")
+                .putExtra(KartoshkaVpnService.EXTRA_AUTO_MODE, args.autoMode)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 activity.startForegroundService(intent)
             } else {
@@ -249,6 +281,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         result.put("startedAt", KartoshkaVpnService.startedAt)
         result.put("country", KartoshkaVpnService.activeCountry ?: "")
         result.put("nodeLabel", KartoshkaVpnService.activeNodeLabel ?: "")
+        result.put("autoMode", KartoshkaVpnService.activeAutoMode)
         result.put("configAvailable", KartoshkaVpnService.configAvailable || SecureConfigStore(activity).hasConfig())
         result.put("consentRequired", false)
         return result

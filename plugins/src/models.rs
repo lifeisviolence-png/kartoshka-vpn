@@ -27,6 +27,8 @@ pub struct TunnelStatus {
   pub config_available: bool,
   #[serde(default)]
   pub consent_required: bool,
+  #[serde(default)]
+  pub auto_mode: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -45,6 +47,8 @@ pub struct AndroidConnectRequest {
   pub node_label: Option<String>,
   #[serde(default)]
   pub country: Option<String>,
+  #[serde(default)]
+  pub auto_mode: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -70,4 +74,22 @@ pub struct AndroidAppsResponse {
 pub struct NotificationPermission {
   #[serde(default)]
   pub granted: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidInfo {
+  #[serde(default)]
+  pub sdk_int: i32,
+  #[serde(default)]
+  pub notifications_granted: bool,
+  #[serde(default)]
+  pub local_network_supported: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSettingsResult {
+  #[serde(default)]
+  pub opened: bool,
 }

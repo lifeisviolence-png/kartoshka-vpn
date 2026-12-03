@@ -80,4 +80,18 @@ impl<R: Runtime> Vpn<R> {
       .run_mobile_plugin("requestNotificationPermission", ())
       .map_err(Into::into)
   }
+
+  pub fn android_info(&self) -> crate::Result<AndroidInfo> {
+    self
+      .0
+      .run_mobile_plugin("info", ())
+      .map_err(Into::into)
+  }
+
+  pub fn open_notification_settings(&self) -> crate::Result<NotificationSettingsResult> {
+    self
+      .0
+      .run_mobile_plugin("openNotificationSettings", ())
+      .map_err(Into::into)
+  }
 }

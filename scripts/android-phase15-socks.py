@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Minimal SOCKS5 CONNECT server for the Android Phase 1.5 DNS test.
+
+It accepts only CONNECT, logs every destination as `CONNECT host:port` and
+relays bytes. The log is the proof that the built-in DoH client reached the
+resolver through the proxy outbound rather than through the host network.
+"""
+import argparse
+import socket
+import struct
+import sys
+import threading
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def recv_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("short read")
+        data += chunk
+    return data
+
+
+def read_address(conn, atyp):
+    if atyp == 1:
+        host = socket.inet_ntoa(recv_exact(conn, 4))
+    elif atyp == 3:
+        length = recv_exact(conn, 1)[0]
+        host = recv_exact(conn, length).decode("ascii", "replace")
+    elif atyp == 4:
+        host = socket.inet_ntop(socket.AF_INET6, recv_exact(conn, 16))
+    else:
+        raise ConnectionError(f"unsupported address type {atyp}")
+    port = struct.unpack("!H", recv_exact(conn, 2))[0]
+    return host, port
+
+
+def relay(source, destination):
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data:
+                break
+            destination.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            destination.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def handle(conn, peer):
+    remote = None
+    try:
+        version, count = recv_exact(conn, 2)
+        if version != 5:
+            return
+        methods = recv_exact(conn, count)
+        if 0 not in methods:
+            conn.sendall(b"\x05\xff")
+            return
+        conn.sendall(b"\x05\x00")
+        version, command, _reserved, atyp = recv_exact(conn, 4)
+        if version != 5:
+            return
+        host, port = read_address(conn, atyp)
+        if command != 1:
+            log(f"REJECT command={command} {host}:{port} peer={peer[0]}")
+            conn.sendall(b"\x05\x07\x00\x01" + b"\x00" * 6)
+            return
+        log(f"CONNECT {host}:{port} peer={peer[0]}")
+        remote = socket.create_connection((host, port), timeout=15)
+        local = remote.getsockname()
+        if ":" in local[0]:
+            conn.sendall(b"\x05\x00\x00\x04" + socket.inet_pton(socket.AF_INET6, local[0]) + struct.pack("!H", local[1]))
+        else:
+            conn.sendall(b"\x05\x00\x00\x01" + socket.inet_aton(local[0]) + struct.pack("!H", local[1]))
+        client_thread = threading.Thread(target=relay, args=(conn, remote), daemon=True)
+        client_thread.start()
+        relay(remote, conn)
+        client_thread.join(timeout=5)
+    except (OSError, ConnectionError) as error:
+        log(f"ERROR {type(error).__name__}: {error}")
+    finally:
+        for item in (remote, conn):
+            if item is not None:
+                try:
+                    item.close()
+                except OSError:
+                    pass
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=1080)
+    parser.add_argument("--bind", default="0.0.0.0")
+    args = parser.parse_args()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((args.bind, args.port))
+    server.listen(64)
+    log(f"SOCKS_READY {args.bind}:{args.port}")
+    try:
+        while True:
+            conn, peer = server.accept()
+            threading.Thread(target=handle, args=(conn, peer), daemon=True).start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

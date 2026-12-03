@@ -414,7 +414,7 @@ test('xray run -test принимает DoH-конфиг и TCP Fast Open', { sk
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('Android: только TUN inbound, без TCP-слушателей, с DoH и sniffing', () => {
+test('Android: в JS-конфиге только TUN inbound, с DoH и sniffing', () => {
   for (const mode of ['all', 'auto', 'split']) {
     const node = parseOne(vless);
     const c = buildAndroidXrayConfig([node], node.id, mode);
@@ -434,11 +434,16 @@ test('Android: только TUN inbound, без TCP-слушателей, с DoH
   }
 });
 
-test('Android: MTU ограничен 1280–1500, outbounds совпадают с десктопом', () => {
+test('Android: MTU ограничен 1280–1500, dns-out добавлен только для TUN', () => {
   const node = parseOne(xhttp);
   const desktop = buildXrayConfig([node], node.id, 'all');
   const android = buildAndroidXrayConfig([node], node.id, 'all');
-  assert.deepEqual(android.outbounds, desktop.outbounds);
+  assert.deepEqual(android.outbounds.filter((outbound) => outbound.tag !== 'dns-out'), desktop.outbounds);
+  const dnsOut = android.outbounds.find((outbound) => outbound.tag === 'dns-out');
+  assert.equal(dnsOut?.protocol, 'dns');
+  assert.equal(desktop.outbounds.some((outbound) => outbound.tag === 'dns-out'), false);
+  const firstRule = android.routing.rules[0];
+  assert.deepEqual(firstRule, { type: 'field', inboundTag: ['tun-in'], port: '53', outboundTag: 'dns-out' });
   assert.equal(code(() => buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1279 })), 'config.androidMtu');
   assert.equal(code(() => buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1501 })), 'config.androidMtu');
   assert.equal(buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1400 }).inbounds[0].settings.mtu, 1400);

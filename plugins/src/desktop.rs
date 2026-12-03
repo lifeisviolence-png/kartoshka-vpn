@@ -59,4 +59,12 @@ impl<R: Runtime> Vpn<R> {
   pub fn notification_permission(&self) -> crate::Result<NotificationPermission> {
     Ok(NotificationPermission { granted: false })
   }
+
+  pub fn android_info(&self) -> crate::Result<AndroidInfo> {
+    Ok(AndroidInfo::default())
+  }
+
+  pub fn open_notification_settings(&self) -> crate::Result<NotificationSettingsResult> {
+    Ok(NotificationSettingsResult::default())
+  }
 }
