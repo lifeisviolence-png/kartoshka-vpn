@@ -60,6 +60,14 @@ function assertNoTcpListeners(state) {
   log(`no TCP LISTEN sockets (${state})`);
 }
 
+function assertHealthSocketMode(state) {
+  const info = adb(['shell', 'run-as', PKG, 'stat', '-c', '%F %a', 'files/health.sock']).trim();
+  if (info !== 'socket 600') {
+    throw new Error(`health socket must be a 0600 Unix socket (${state}): ${info}`);
+  }
+  log(`health socket is a 0600 Unix socket (${state})`);
+}
+
 function findDevtoolsPid() {
   const output = adb(['shell', 'cat', '/proc/net/unix']);
   const matches = [...output.matchAll(/webview_devtools_remote[_-]?(\d+)/g)];
@@ -348,6 +356,7 @@ async function main() {
     }
     log('connected in the real WebView');
     assertNoTcpListeners('ui-connected');
+    assertHealthSocketMode('ui-connected');
     await sleep(2000);
 
     // This request is issued by the shell UID inside the emulator. Its route

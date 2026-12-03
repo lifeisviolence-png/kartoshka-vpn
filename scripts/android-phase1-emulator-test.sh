@@ -101,6 +101,19 @@ assert_no_tcp_listeners() {
   echo "NO_TCP_LISTEN_OK state=$state uid=$uid"
 }
 
+assert_health_socket_mode() {
+  local state="$1" info mode kind
+  info="$(timeout 30 adb shell run-as "$PKG" stat -c '%F %a' files/health.sock 2>/dev/null | tr -d '\r' || true)"
+  kind="${info%% *}"
+  mode="${info##* }"
+  if [ "$kind" != "socket" ] || [ "$mode" != "600" ]; then
+    echo "ERROR: health socket must be a 0600 Unix socket (state=$state, got '$info')"
+    timeout 30 adb shell run-as "$PKG" ls -l files 2>/dev/null || true
+    exit 1
+  fi
+  echo "HEALTH_SOCKET_MODE_OK state=$state mode=$mode type=$kind"
+}
+
 wait_health_probe_start() {
   local limit="${1:-30}"
   for _ in $(seq 1 "$limit"); do
@@ -453,6 +466,7 @@ if ! wait_health_probe_start 30; then
   exit 1
 fi
 assert_no_tcp_listeners 'during-health-check'
+assert_health_socket_mode 'during-health-check'
 if ! wait_health_probe_ok 20; then
   echo 'ERROR: health probe did not return 204 through the Unix socket'
   timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
