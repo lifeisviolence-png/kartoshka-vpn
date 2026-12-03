@@ -587,7 +587,7 @@ if [ "$MODE" = "full" ]; then
   fi
   echo 'HEALTH_RECOVERY_OK'
 
-  echo '--- always-on: settings + process kill ---'
+  echo '--- always-on: settings ---'
   timeout 30 adb shell settings put secure always_on_vpn_app "$PKG"
   timeout 30 adb shell settings put secure always_on_vpn_lockdown 0
   ALWAYS_ON_SETTING="$(timeout 30 adb shell settings get secure always_on_vpn_app 2>/dev/null | tr -d '\r')"
@@ -596,6 +596,36 @@ if [ "$MODE" = "full" ]; then
     exit 1
   fi
   echo 'ALWAYS_ON_CONFIGURED'
+  if [ "$REBOOT_TEST" = 1 ]; then
+    echo '--- always-on: reboot ---'
+    logcat_clear
+    timeout 30 adb reboot || true
+    timeout 300 adb wait-for-device
+    BOOTED=0
+    for _ in $(seq 1 120); do
+      if [ "$(timeout 30 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then BOOTED=1; break; fi
+      sleep 5
+    done
+    if [ "$BOOTED" != 1 ]; then
+      echo 'ERROR: emulator did not finish booting after reboot'
+      exit 1
+    fi
+    timeout 30 adb shell wm dismiss-keyguard || true
+    REBOOTED=0
+    for _ in $(seq 1 120); do
+      if service_running && logcat_has 'tunnel started fd='; then REBOOTED=1; break; fi
+      sleep 2
+    done
+    if [ "$REBOOTED" != 1 ]; then
+      echo 'ERROR: always-on VPN did not start after reboot'
+      exit 1
+    fi
+    echo 'ALWAYS_ON_REBOOT_OK'
+  else
+    echo 'ALWAYS_ON_REBOOT_UNVERIFIED: KPV_REBOOT_TEST is not enabled'
+  fi
+
+  echo '--- always-on: process kill after boot configuration ---'
   timeout 30 adb shell input keyevent 3
   sleep 2
   timeout 60 adb root >/dev/null 2>&1 || true
@@ -619,9 +649,9 @@ if [ "$MODE" = "full" ]; then
     fi
   fi
   # Android evaluates always-on VPN on boot, user start and network changes,
-  # not as a death monitor for an arbitrary process kill. Give it a short
-  # window, then trigger the same network event a real phone sees when Wi-Fi
-  # comes back; the reboot check below covers the boot path.
+  # not as a death monitor for an arbitrary process kill. The boot path above
+  # has loaded the setting into VpnManager; now trigger the same network event
+  # a real phone sees when Wi-Fi comes back.
   sleep 10
   ALWAYS_ON=0
   if logcat_has 'tunnel started fd='; then ALWAYS_ON=1; fi
@@ -641,36 +671,6 @@ if [ "$MODE" = "full" ]; then
   fi
   service_running
   echo 'ALWAYS_ON_KILL_OK'
-
-  if [ "$REBOOT_TEST" = 1 ]; then
-    echo '--- always-on: reboot ---'
-    timeout 30 adb reboot || true
-    timeout 300 adb wait-for-device
-    BOOTED=0
-    for _ in $(seq 1 120); do
-      if [ "$(timeout 30 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then BOOTED=1; break; fi
-      sleep 5
-    done
-    if [ "$BOOTED" != 1 ]; then
-      echo 'ERROR: emulator did not finish booting after reboot'
-      exit 1
-    fi
-    timeout 30 adb shell wm dismiss-keyguard || true
-    # Do not let a pre-reboot "tunnel started" line satisfy the check.
-    logcat_clear
-    REBOOTED=0
-    for _ in $(seq 1 120); do
-      if service_running && logcat_has 'tunnel started fd='; then REBOOTED=1; break; fi
-      sleep 2
-    done
-    if [ "$REBOOTED" != 1 ]; then
-      echo 'ERROR: always-on VPN did not start after reboot'
-      exit 1
-    fi
-    echo 'ALWAYS_ON_REBOOT_OK'
-  else
-    echo 'ALWAYS_ON_REBOOT_UNVERIFIED: KPV_REBOOT_TEST is not enabled'
-  fi
 
   echo '--- onRevoke: second VpnService takes over ---'
   ensure_started "$CONFIG"
