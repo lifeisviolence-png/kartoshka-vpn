@@ -408,7 +408,7 @@ PY
 
 python3 -u -m http.server 8080 --bind 0.0.0.0 >"$LOG_8080" 2>&1 &
 PID_8080=$!
-python3 -u -m http.server 8081 --bind 127.0.0.1 >"$LOG_8081" 2>&1 &
+python3 -u scripts/android-test-http-8081.py --bind 127.0.0.1 --port 8081 >"$LOG_8081" 2>&1 &
 PID_8081=$!
 python3 -u scripts/android-phase15-socks.py --port "$SOCKS_PORT" --dns-reply --health-reply >"$SOCKS_LOG" 2>&1 &
 PID_SOCKS=$!
@@ -742,6 +742,11 @@ if [ "$MODE" = "full" ]; then
     : > "$LOG_8080"
     : > "$LOG_8081"
     UI_UUID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    # Xray 26.10.31 applies a server-side freedom safety policy: traffic from a
+    # VLESS inbound to private/reserved addresses is blocked unless an explicit
+    # finalRules allow matches. The stand redirects to 127.0.0.1:8081, so allow
+    # exactly that loopback target. Without it freedom blackholes the redirect
+    # and the UI HTTP request never reaches the responder.
     cat > /tmp/kpv-vless.json <<EOF
 {
   "log": {"loglevel": "warning"},
@@ -755,7 +760,10 @@ if [ "$MODE" = "full" ]; then
   "outbounds": [{
     "tag": "direct",
     "protocol": "freedom",
-    "settings": {"redirect": "127.0.0.1:8081"}
+    "settings": {
+      "redirect": "127.0.0.1:8081",
+      "finalRules": [{"action": "allow", "ip": ["127.0.0.1/32"]}]
+    }
   }]
 }
 EOF

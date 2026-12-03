@@ -301,7 +301,7 @@ WebView сознательно не входит в фазу 1 и будет о�
 - Служба получает только JSON, TUN fd и параметры split tunneling; не парсит
   ссылки и не знает UUID/пароли.
 - Последний конфиг хранится в Android Keystore (AES-GCM) для always-on
-  null-intent.
+  восстановления по null-intent или системному action `android.net.VpnService`.
 - `observatory`/`balancer` работают при закрытой Activity; служба следит за
   `getXrayState` и перезапускает ядро без wake lock.
 
@@ -352,6 +352,26 @@ IPv4-адреса CI выполняет `openssl s_client -verify_ip` и тре�
 Скрипт `scripts/check-doh-san.py` завершает работу с ошибкой, если адрес не
 имеет IP SAN или сертификат недействителен. Это проверка сертификата, а не
 доступности конкретного провайдера из конкретной сети.
+
+### Geodata в APK
+
+APK не содержит `geosite.dat` и `geoip.dat`. libXray ищет их относительно
+`/system/bin`, поэтому Android-конфиг с `geosite:category-ru` падал ещё до
+запуска ядра:
+
+```text
+illegal domain rule: geosite:category-ru
+failed to open geosite.dat > stat /system/bin/geosite.dat: no such file or directory
+```
+
+`buildAndroidXrayConfig()` передаёт `geodata: false`. Встроенные direct-правила
+в этом режиме используют только `domain:ru`, `domain:xn--p1ai`,
+`domain:localhost` и явные private CIDR; `builtinDns()` не добавляет
+`geosite:category-ru`. Desktop сохраняет полный набор `geosite:`/`geoip:`.
+
+Ограничение: routing-профиль из подписки, содержащий `geosite:`/`geoip:`, в
+этой фазе не фильтруется. Такой профиль нужно либо поддержать вместе с
+geodata в APK, либо отклонить с понятной ошибкой в следующей фазе.
 
 ### Смена сети и health-check
 

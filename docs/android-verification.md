@@ -171,8 +171,11 @@ health-check идёт через Unix-domain сокет `files/health.sock` с �
    force-stop: он запрещает автозапуск. Выполните `adb shell kill -9 <pid>`
    (или `am crash ru.kartoshka.vpn`), подождите не менее 2 минут и проверьте
    `adb shell dumpsys vpn`, `adb logcat -d | grep KartoshkaVpnService`.
-   В логах должны быть `onStartCommand action=null alwaysOn=true` и
-   `onBind action=android.net.VpnService`; служба должна снова поднять туннель.
+   В логах должен быть один из путей always-on:
+   `onStartCommand action=null alwaysOn=true` (sticky restart) или
+   `onStartCommand action=android.net.VpnService alwaysOn=true` (системный
+   запуск AOSP), а также `onBind action=android.net.VpnService`; служба должна
+   снова поднять туннель.
 7. Повторите убийство через `am crash`. Если система не перезапускает службу,
    приложите фрагмент `dumpsys activity services` и `dumpsys vpn` — причина
    может быть в политике производителя, а не в приложении.
