@@ -510,6 +510,11 @@ class KartoshkaVpnService : VpnService() {
                 if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
                 updateNotification(connectionText(), activeCountry)
                 Log.i(TAG, "core restarted: ${xrayRunning()}")
+                // startCore() prepared a new random health port; the previous
+                // health runnable was removed by stopCore(). Resume probing the
+                // new listener, otherwise a single restart disables health
+                // checks for the rest of the session.
+                startHealthChecks()
                 // Three attempts are a budget for one failure episode, not for
                 // the whole lifetime of the service. After a minute of a
                 // healthy core the next failure starts with a fresh budget.

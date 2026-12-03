@@ -101,8 +101,11 @@ except Exception:
     raise SystemExit
 needle = sys.argv[1]
 for node in root.iter('node'):
-    if node.attrib.get('text', '') == needle or needle in node.attrib.get('content-desc', ''):
-        match = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
+    bounds = node.attrib.get('bounds', '')
+    if bounds in ('', '[0,0][0,0]'):
+        continue
+    if needle in node.attrib.get('text', '') or needle in node.attrib.get('content-desc', ''):
+        match = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bounds)
         if match:
             print((int(match.group(1)) + int(match.group(3))) // 2,
                   (int(match.group(2)) + int(match.group(4))) // 2)
@@ -566,7 +569,7 @@ if [ "$MODE" = "full" ]; then
     timeout 30 adb shell wm dismiss-keyguard || true
     REBOOTED=0
     for _ in $(seq 1 120); do
-      if service_running; then REBOOTED=1; break; fi
+      if service_running && logcat_has 'tunnel started fd='; then REBOOTED=1; break; fi
       sleep 2
     done
     if [ "$REBOOTED" != 1 ]; then
