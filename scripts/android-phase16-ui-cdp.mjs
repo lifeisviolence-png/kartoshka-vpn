@@ -352,7 +352,10 @@ async function main() {
 
     // This request is issued by the shell UID inside the emulator. Its route
     // goes through tun0, the app's Xray core and the host VLESS test server.
-    const response = adb(['shell', 'sh', CLIENT], { timeout: 90000 });
+    // TEST-NET-3 is deliberately not private: production "auto" routing sends
+    // 10.0.0.0/8 directly, so 10.0.2.2 would bypass the proxy and prove
+    // nothing about TUN -> VLESS.
+    const response = adb(['shell', 'sh', CLIENT, '203.0.113.1', '8080'], { timeout: 90000 });
     log('http response', response.split(/\r?\n/)[0]);
     if (!/HTTP\/1\.0 200 OK/.test(response)) {
       await failWithPage(page, 'HTTP request through TUN did not return 200');

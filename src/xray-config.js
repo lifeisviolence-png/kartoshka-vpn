@@ -333,8 +333,9 @@ export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = n
 
 /**
  * Android configuration: one TUN inbound instead of the desktop HTTP/SOCKS
- * listeners. The service adds its own loopback-only health-check SOCKS inbound
- * at runtime; there is no user-facing proxy listener.
+ * listeners. The service adds its own health-check HTTP inbound on a Unix-domain
+ * socket at runtime; the application opens no TCP listener and has no
+ * user-facing proxy port.
  */
 export function buildAndroidXrayConfig(nodes, selectedId, routeMode, routingProfile = null, options = {}) {
   const mtu = options.mtu === undefined ? ANDROID_TUN_MTU : Number(options.mtu);

@@ -657,10 +657,10 @@ class KartoshkaVpnService : VpnService() {
                 updateNotification(connectionText(), activeCountry)
                 Log.i(TAG, "core restarted: ${xrayRunning()}")
                 healthRecoveryPending = true
-                // startCore() prepared a new random health port; the previous
+                // startCore() prepared a new health Unix socket; the previous
                 // health runnable was removed by stopCore(). Resume probing the
-                // new listener, otherwise a single restart disables health
-                // checks for the rest of the session.
+                // new socket, otherwise a single restart disables health checks
+                // for the rest of the session.
                 startHealthChecks(fast = reason == "network")
                 // Three attempts are a budget for one failure episode, not for
                 // the whole lifetime of the service. After a minute of a
