@@ -303,6 +303,25 @@ class KartoshkaVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> stopTunnel()
+            "android.net.VpnService" -> {
+                // AOSP Vpn.startAlwaysOnVpn() starts the service with this
+                // explicit action after boot, user unlock or package replace.
+                // Trust the system action even if the persisted flag is stale:
+                // the user may have enabled always-on after the last refresh
+                // and rebooted immediately. Persist it before starting so a
+                // later process kill also takes the always-on path.
+                alwaysOnDesired = true
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_ALWAYS_ON, true)
+                    .commit()
+                if (running) {
+                    Log.i(TAG, "system always-on start ignored: tunnel already running")
+                    return START_STICKY
+                }
+                startForegroundNotification("Подключение…", null)
+                startFromSaved()
+            }
             else -> {
                 if (!alwaysOnDesired) {
                     // A sticky restart after the user disabled always-on must
