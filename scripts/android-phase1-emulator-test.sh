@@ -76,6 +76,19 @@ logcat_has() { timeout 30 adb logcat -d -s KPV_PHASE1:* 2>/dev/null | grep -q "$
 probe_log_has() { timeout 30 adb logcat -d -s KPV_PROBE:* 2>/dev/null | grep -q "$1"; }
 service_running() { timeout 30 adb shell dumpsys activity services "$PKG" 2>/dev/null | grep -q 'KartoshkaVpnService'; }
 
+# Android 12+ registers VpnManagerService as "vpn_management"; older images
+# expose the same state as "vpn". Do not let the service name difference turn
+# a successful always-on restart into a false failure.
+vpn_dumpsys() {
+  local out
+  out="$(timeout 30 adb shell dumpsys vpn_management 2>&1 || true)"
+  if ! printf '%s\n' "$out" | grep -q "Can't find service"; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  timeout 30 adb shell dumpsys vpn 2>&1 || true
+}
+
 app_uid() {
   local uid
   uid="$(timeout 30 adb shell pm list packages -U "$PKG" 2>/dev/null \
@@ -900,7 +913,7 @@ EOF
       if [ -n "$ALWAYS_ON_UID" ]; then
         timeout 30 adb shell cmd appops get --uid "$ALWAYS_ON_UID" ACTIVATE_VPN 2>&1 || true
       fi
-      timeout 30 adb shell dumpsys vpn 2>&1 || true
+      vpn_dumpsys 2>&1 || true
       timeout 30 adb shell pidof "$PKG" 2>&1 || true
     } > /tmp/kpv-always-on.txt 2>&1 || true
     echo "ALWAYS_ON_AFTER_BOOT setting=$(sed -n 's/^setting=//p' /tmp/kpv-always-on.txt | head -1) uid=$ALWAYS_ON_UID"
@@ -932,7 +945,7 @@ EOF
     echo "setting=$(timeout 30 adb shell settings get secure always_on_vpn_app 2>/dev/null | tr -d '\r')"
     echo "lockdown=$(timeout 30 adb shell settings get secure always_on_vpn_lockdown 2>/dev/null | tr -d '\r')"
     echo "uid=$ALWAYS_ON_UID"
-    timeout 30 adb shell dumpsys vpn 2>&1 || true
+    vpn_dumpsys 2>&1 || true
   } > /tmp/kpv-always-on-before-kill.txt 2>&1 || true
   if ! logcat_has 'alwaysOn=true' && ! logcat_has 'always-on confirmed=true'; then
     for _ in $(seq 1 30); do
@@ -987,7 +1000,7 @@ EOF
           echo "ERROR: $label restart did not bind android.net.VpnService"
           return 1
         fi
-        timeout 30 adb shell dumpsys vpn > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
+        vpn_dumpsys > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
         if ! grep -q "$PKG" "/tmp/kpv-always-on-${label}.txt"; then
           echo "ERROR: dumpsys vpn does not list $PKG after $label"
           return 1
@@ -997,7 +1010,7 @@ EOF
       sleep 1
     done
     echo "ERROR: always-on did not restart after $label within 120s"
-    timeout 30 adb shell dumpsys vpn > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
+    vpn_dumpsys > "/tmp/kpv-always-on-${label}.txt" 2>&1 || true
     timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -100
     return 1
   }
