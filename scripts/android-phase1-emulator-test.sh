@@ -198,6 +198,7 @@ start_kpv() {
     case "$1" in
       --ez) extras="$extras --ez $2 $3"; shift 3 ;;
       --es) extras="$extras --es $2 '$3'"; shift 3 ;;
+      --esa) extras="$extras --esa $2 $3"; shift 3 ;;
       *) echo "ERROR: unsupported extra $1"; exit 1 ;;
     esac
   done
@@ -537,6 +538,22 @@ if [ "$MODE" = "full" ]; then
   fi
   timeout 30 adb shell ip addr show tun0 | grep -q '10.8.0.2'
   echo 'NETWORK_CHANGE_OK'
+
+  echo '--- excluded app: split tunnelling bypass after network change ---'
+  ensure_started "$DNS_CONFIG" --es splitMode exclude --esa excludePackages "$PROBE_PKG"
+  logcat_clear
+  timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action ping || true
+  EXCLUDED=0
+  for _ in $(seq 1 20); do
+    if probe_log_has 'PROBE_TCP_OK 10.0.2.2:8080'; then EXCLUDED=1; break; fi
+    sleep 2
+  done
+  if [ "$EXCLUDED" != 1 ]; then
+    echo 'ERROR: an app excluded from the tunnel cannot reach the host after the network change'
+    timeout 30 adb logcat -d -s KPV_PROBE:* -s KPV_PHASE1:* | tail -60
+    exit 1
+  fi
+  echo 'EXCLUDED_APP_OK'
 
   echo '--- health check: three failures restart the core ---'
   ensure_started "$DNS_CONFIG"
