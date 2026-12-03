@@ -63,6 +63,8 @@ class KartoshkaVpnService : VpnService() {
         const val NOTIFICATION_ID = 7301
         const val PROBLEM_NOTIFICATION_ID = 7302
         const val PERMISSION_REQUEST_CODE = 7303
+        private const val PREFS_NAME = "kpv_service"
+        private const val PREF_ALWAYS_ON = "always_on_desired"
 
         @Volatile
         var running: Boolean = false
@@ -142,10 +144,15 @@ class KartoshkaVpnService : VpnService() {
     @Volatile private var fastChecksRemaining = 0
     @Volatile private var healthProbeIndex = 0
     private val healthRandom = java.util.Random()
+    // VpnService.isAlwaysOn() only reports true after the VPN is established
+    // (VpnManager needs the owner UID). Persist the last confirmed value so a
+    // null-intent restart can decide before establishing a new tunnel.
+    @Volatile private var alwaysOnDesired = false
 
     private val watchdog = object : Runnable {
         override fun run() {
             if (!running) return
+            refreshAlwaysOnState()
             if (!xrayRunning()) restartCore("watchdog")
             handler.postDelayed(this, 15_000)
         }
@@ -262,13 +269,14 @@ class KartoshkaVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
+        alwaysOnDesired = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(PREF_ALWAYS_ON, false)
         configAvailable = SecureConfigStore(this).hasConfig()
         Log.i(TAG, "service onCreate")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val alwaysOn = isAlwaysOnVpnEnabled()
-        Log.i(TAG, "service onStartCommand action=${intent?.action ?: "null"} alwaysOn=$alwaysOn")
+        Log.i(TAG, "service onStartCommand action=${intent?.action ?: "null"} alwaysOn=$alwaysOnDesired")
         if (destroying) {
             stopSelf()
             return START_NOT_STICKY
@@ -277,7 +285,7 @@ class KartoshkaVpnService : VpnService() {
             ACTION_START -> {
                 if (running) {
                     Log.i(TAG, "start ignored: tunnel already running")
-                    return if (alwaysOn) START_STICKY else START_NOT_STICKY
+                    return START_STICKY
                 }
                 startForegroundNotification("Подключение…", null)
                 val config = intent.getStringExtra(EXTRA_CONFIG)
@@ -291,7 +299,7 @@ class KartoshkaVpnService : VpnService() {
             }
             ACTION_STOP -> stopTunnel()
             else -> {
-                if (!alwaysOn) {
+                if (!alwaysOnDesired) {
                     // A sticky restart after the user disabled always-on must
                     // not silently reconnect the tunnel. Only the explicit
                     // Android always-on setting may start us with a null intent.
@@ -316,7 +324,11 @@ class KartoshkaVpnService : VpnService() {
         // system to keep the tunnel; START_STICKY lets ActivityManager recreate
         // the service after a kill and the null-intent path reloads the saved
         // Keystore bundle. Force-stop still disables this, as Android requires.
-        return if (alwaysOn) START_STICKY else START_NOT_STICKY
+        // Always ask for a sticky restart: the null-intent path above is the
+        // guard that refuses to reconnect when always-on is off. Returning
+        // NOT_STICKY here would make a later always-on setting ineffective
+        // until the next manual start.
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -327,7 +339,7 @@ class KartoshkaVpnService : VpnService() {
         // independent of that ordering. The synchronized startTunnel() guard
         // makes a simultaneous null-intent start harmless.
         if (intent?.action == VpnService.SERVICE_INTERFACE &&
-            isAlwaysOnVpnEnabled() && !running && !destroying
+            alwaysOnDesired && !running && !destroying
         ) {
             Log.i(TAG, "onBind starting always-on tunnel")
             startForegroundNotification("Подключение…", null)
@@ -336,18 +348,26 @@ class KartoshkaVpnService : VpnService() {
         return super.onBind(intent)
     }
 
-    private fun isAlwaysOnVpnEnabled(): Boolean {
-        return try {
-            // Settings.Secure.ALWAYS_ON_VPN_APP is @hide and throws
-            // SecurityException for third-party apps on Android 12+. The
-            // public VpnService.isAlwaysOn() asks VpnManager whether this
-            // package is the current always-on VPN app, which is exactly what
-            // the sticky/null-intent decision needs.
+    private fun refreshAlwaysOnState() {
+        val actual = try {
+            // Public API; Settings.Secure.ALWAYS_ON_VPN_APP is @hide and throws
+            // SecurityException for third-party apps on Android 12+. The call
+            // is meaningful only after establish(), when VpnManager knows the
+            // owner UID, so startTunnel() and the watchdog call it here.
             isAlwaysOn()
         } catch (error: Throwable) {
             Log.w(TAG, "always-on state read failed: ${error.javaClass.simpleName}")
-            false
+            alwaysOnDesired
         }
+        if (actual != alwaysOnDesired) {
+            Log.i(TAG, "always-on state changed to $actual")
+        }
+        Log.i(TAG, "always-on confirmed=$actual")
+        alwaysOnDesired = actual
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, actual)
+            .apply()
     }
 
     private fun startFromSaved() {
@@ -400,6 +420,8 @@ class KartoshkaVpnService : VpnService() {
             SecureConfigStore(this).save(bundleJson)
             configAvailable = SecureConfigStore(this).hasConfig()
             registerNetworkCallback()
+            // VpnManager can report the always-on owner only after establish().
+            refreshAlwaysOnState()
             startWatchdog()
             startHealthChecks()
             updateNotification(connectionText(), activeCountry)
@@ -746,6 +768,11 @@ class KartoshkaVpnService : VpnService() {
 
     private fun stopTunnel() {
         lastError = null
+        alwaysOnDesired = false
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, false)
+            .apply()
         stopTunnelInternal(notifyProblem = false)
     }
 
@@ -856,6 +883,11 @@ class KartoshkaVpnService : VpnService() {
     override fun onRevoke() {
         lastError = "VPN отключён другим приложением или пользователем."
         Log.i(TAG, "VPN permission revoked")
+        alwaysOnDesired = false
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, false)
+            .apply()
         notifyProblem(lastError!!)
         stopTunnelInternal(notifyProblem = false)
         super.onRevoke()

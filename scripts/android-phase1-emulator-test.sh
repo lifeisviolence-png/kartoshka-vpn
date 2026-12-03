@@ -613,7 +613,7 @@ if [ "$MODE" = "full" ]; then
   # ActivityManager start or for the host's own internet access.
   RECOVERED=0
   for _ in $(seq 1 25); do
-    if timeout 8 adb shell 'nc -w 2 10.0.2.2 8080 </dev/null' >/dev/null 2>&1; then
+    if timeout 10 adb shell 'printf "GET / HTTP/1.0\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n" | nc -w 3 10.0.2.2 8080' 2>/dev/null | grep -q '200 OK'; then
       RECOVERED=1
       break
     fi
@@ -888,7 +888,7 @@ EOF
     echo "uid=$ALWAYS_ON_UID"
     timeout 30 adb shell dumpsys vpn 2>&1 || true
   } > /tmp/kpv-always-on-before-kill.txt 2>&1 || true
-  if ! logcat_has 'alwaysOn=true'; then
+  if ! logcat_has 'alwaysOn=true' && ! logcat_has 'always-on confirmed=true'; then
     echo 'ERROR: always-on setting is not visible to the service'
     timeout 30 adb logcat -d -s KPV_PHASE1:* | tail -60
     exit 1
