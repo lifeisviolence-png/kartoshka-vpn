@@ -157,9 +157,11 @@ confirm_consent_if_present() {
   for _ in $(seq 1 20); do
     if timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then
       echo '--- confirming system VPN consent dialog ---'
-      dump_ui || true
       local tap
-      tap="$(python3 - <<'PY'
+      tap=""
+      for _ in $(seq 1 10); do
+        dump_ui || true
+        tap="$(python3 - <<'PY'
 import re
 import xml.etree.ElementTree as ET
 try:
@@ -169,7 +171,7 @@ except Exception:
 for node in root.iter('node'):
     text = node.attrib.get('text', '')
     rid = node.attrib.get('resource-id', '')
-    if text in ('OK', 'Allow', 'Разрешить', 'Разрешить подключение') or rid.endswith('button1'):
+    if text in ('OK', 'ОК', 'Allow', 'Разрешить', 'Разрешить подключение', 'Подключиться') or rid.endswith('button1'):
         match = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
         if match:
             x = (int(match.group(1)) + int(match.group(3))) // 2
@@ -177,11 +179,14 @@ for node in root.iter('node'):
             print(f'{x} {y}')
             break
 PY
-)"
+        )"
+        if [ -n "$tap" ]; then break; fi
+        sleep 1
+      done
       if [ -n "$tap" ]; then
         timeout 30 adb shell input tap $tap || true
       else
-        timeout 30 adb shell input keyevent 66 || true
+        echo 'WARN: consent dialog button not found in the UI dump'
       fi
       sleep 3
       return 0
@@ -472,7 +477,7 @@ if [ "$MODE" = "full" ]; then
   fi
   timeout 30 adb shell pm revoke --user 0 "$PKG" android.permission.POST_NOTIFICATIONS 2>&1 | sed 's/^/revoke: /' || true
   sleep 2
-  POST_STATE="$(timeout 30 adb shell dumpsys package "$PKG" 2>/dev/null | grep -A2 'POST_NOTIFICATIONS' | head -3 | tr -d '\r' || true)"
+  POST_STATE="$(timeout 30 adb shell dumpsys package "$PKG" 2>/dev/null | grep -A8 'POST_NOTIFICATIONS' | head -12 | tr -d '\r' || true)"
   echo "POST_NOTIFICATIONS_STATE=$POST_STATE"
   POST_DENIED=0
   if grep -q 'granted=false' <<<"$POST_STATE"; then POST_DENIED=1; fi
@@ -692,6 +697,9 @@ if [ "$MODE" = "full" ]; then
   echo '--- onRevoke: second VpnService takes over ---'
   ensure_started "$CONFIG"
   timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN allow
+  # The probe is a separate package; pre-authorize its VPN consent so the
+  # system dialog cannot cancel the takeover while the screen is idle.
+  timeout 30 adb shell appops set "$PROBE_PKG" ACTIVATE_VPN allow
   logcat_clear
   timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action vpn || true
   confirm_consent_if_present || true
@@ -720,6 +728,8 @@ if [ "$MODE" = "full" ]; then
 
   echo '--- reconnect after revocation requires consent ---'
   timeout 30 adb shell appops set "$PKG" ACTIVATE_VPN deny
+  timeout 30 adb shell input keyevent 224 || true
+  timeout 30 adb shell wm dismiss-keyguard || true
   logcat_clear
   start_kpv "$CONFIG"
   CONSENT=0

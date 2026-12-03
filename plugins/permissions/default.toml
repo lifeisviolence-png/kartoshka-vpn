@@ -1,3 +1,14 @@
 [default]
 description = "Default permissions for the plugin"
-permissions = ["allow-ping"]
+permissions = [
+  "allow-ping",
+  "allow-start-test",
+  "allow-stop-test",
+  "allow-status",
+  "allow-android-connect",
+  "allow-android-disconnect",
+  "allow-android-apps",
+  "allow-android-notification-permission",
+  "allow-android-info",
+  "allow-android-open-notification-settings",
+]

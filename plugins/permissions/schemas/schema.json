@@ -295,6 +295,78 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the android_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-apps",
+          "markdownDescription": "Enables the android_apps command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_apps command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-apps",
+          "markdownDescription": "Denies the android_apps command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the android_connect command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-connect",
+          "markdownDescription": "Enables the android_connect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_connect command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-connect",
+          "markdownDescription": "Denies the android_connect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the android_disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-disconnect",
+          "markdownDescription": "Enables the android_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-disconnect",
+          "markdownDescription": "Denies the android_disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the android_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-info",
+          "markdownDescription": "Enables the android_info command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_info command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-info",
+          "markdownDescription": "Denies the android_info command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the android_notification_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-notification-permission",
+          "markdownDescription": "Enables the android_notification_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_notification_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-notification-permission",
+          "markdownDescription": "Denies the android_notification_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the android_open_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-android-open-notification-settings",
+          "markdownDescription": "Enables the android_open_notification_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the android_open_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-android-open-notification-settings",
+          "markdownDescription": "Denies the android_open_notification_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ping command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ping",
@@ -343,10 +415,10 @@
           "markdownDescription": "Denies the stop_test command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`",
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-start-test`\n- `allow-stop-test`\n- `allow-status`\n- `allow-android-connect`\n- `allow-android-disconnect`\n- `allow-android-apps`\n- `allow-android-notification-permission`\n- `allow-android-info`\n- `allow-android-open-notification-settings`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-ping`\n- `allow-start-test`\n- `allow-stop-test`\n- `allow-status`\n- `allow-android-connect`\n- `allow-android-disconnect`\n- `allow-android-apps`\n- `allow-android-notification-permission`\n- `allow-android-info`\n- `allow-android-open-notification-settings`"
         }
       ]
     }
