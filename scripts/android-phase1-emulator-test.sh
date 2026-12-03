@@ -214,15 +214,25 @@ start_null() { timeout 60 adb shell "am start -n $TEST_ACTIVITY --ez nullStart t
 stop_kpv() { timeout 60 adb shell "am start -n $TEST_ACTIVITY --ez stop true" || true; }
 
 set_vpn_appop() {
-  local package="$1" mode="$2" output
-  # The CLI accepts the full AppOps string; the short ACTIVATE_VPN spelling is
-  # not recognised by every emulator image and silently leaves the op default.
-  for op in android:activate_vpn ACTIVATE_VPN; do
-    output="$(timeout 30 adb shell appops set "$package" "$op" "$mode" 2>&1 | tr -d '\r' || true)"
-    echo "APPOP $package $op=$mode ${output:-ok}"
-  done
-  output="$(timeout 30 adb shell appops get "$package" android:activate_vpn 2>&1 | tr -d '\r' || true)"
-  echo "APPOP_STATE $package ${output:-unknown}"
+  local package="$1" mode="$2" output uid
+  # `cmd appops` is the current service entry point; the legacy `appops`
+  # wrapper silently accepts some unknown operation spellings on newer images.
+  # API 35 rejects a package-mode write from the shell without a verified
+  # package, so use the UID mode that VpnService.prepare() consults as the
+  # fallback when the package mode is default.
+  uid="$(timeout 30 adb shell pm list packages -U "$package" 2>/dev/null \
+    | tr -d '\r' | awk -v p="package:$package" '$1 == p { for (i = 1; i <= NF; i++) if ($i ~ /^uid:/) { sub(/^uid:/, "", $i); print $i; exit } }')"
+  if [ -n "$uid" ]; then
+    output="$(timeout 30 adb shell cmd appops set --uid "$uid" ACTIVATE_VPN "$mode" 2>&1 | tr -d '\r' || true)"
+    echo "APPOP $package uid=$uid ACTIVATE_VPN=$mode ${output:-ok}"
+    output="$(timeout 30 adb shell cmd appops get --uid "$uid" ACTIVATE_VPN 2>&1 | tr -d '\r' || true)"
+    echo "APPOP_STATE $package uid=$uid ${output:-unknown}"
+  else
+    output="$(timeout 30 adb shell cmd appops set "$package" ACTIVATE_VPN "$mode" 2>&1 | tr -d '\r' || true)"
+    echo "APPOP $package ACTIVATE_VPN=$mode ${output:-ok}"
+    output="$(timeout 30 adb shell cmd appops get "$package" ACTIVATE_VPN 2>&1 | tr -d '\r' || true)"
+    echo "APPOP_STATE $package ${output:-unknown}"
+  fi
 }
 
 ensure_started() {
@@ -716,6 +726,19 @@ if [ "$MODE" = "full" ]; then
       exit 1
     fi
     timeout 30 adb shell wm dismiss-keyguard || true
+    ALWAYS_ON_UID="$(timeout 30 adb shell pm list packages -U "$PKG" 2>/dev/null \
+      | tr -d '\r' | awk -v p="package:$PKG" '$1 == p { for (i = 1; i <= NF; i++) if ($i ~ /^uid:/) { sub(/^uid:/, "", $i); print $i; exit } }')"
+    {
+      echo "setting=$(timeout 30 adb shell settings get secure always_on_vpn_app 2>/dev/null | tr -d '\r')"
+      echo "lockdown=$(timeout 30 adb shell settings get secure always_on_vpn_lockdown 2>/dev/null | tr -d '\r')"
+      echo "uid=$ALWAYS_ON_UID"
+      if [ -n "$ALWAYS_ON_UID" ]; then
+        timeout 30 adb shell cmd appops get --uid "$ALWAYS_ON_UID" ACTIVATE_VPN 2>&1 || true
+      fi
+      timeout 30 adb shell dumpsys vpn 2>&1 || true
+      timeout 30 adb shell pidof "$PKG" 2>&1 || true
+    } > /tmp/kpv-always-on.txt 2>&1 || true
+    echo "ALWAYS_ON_AFTER_BOOT setting=$(sed -n 's/^setting=//p' /tmp/kpv-always-on.txt | head -1) uid=$ALWAYS_ON_UID"
     REBOOTED=0
     for _ in $(seq 1 120); do
       if service_running && logcat_has 'tunnel started fd='; then REBOOTED=1; break; fi
@@ -723,6 +746,7 @@ if [ "$MODE" = "full" ]; then
     done
     if [ "$REBOOTED" != 1 ]; then
       echo 'ERROR: always-on VPN did not start after reboot'
+      sed -n '1,40p' /tmp/kpv-always-on.txt || true
       exit 1
     fi
     echo 'ALWAYS_ON_REBOOT_OK'

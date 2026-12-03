@@ -250,5 +250,6 @@ jobs:
             /tmp/kpv-socks.log
             /tmp/kpv-ui.xml
             /tmp/kpv-notifications.txt
+            /tmp/kpv-always-on.txt
             /tmp/kpv-emulator.log
           if-no-files-found: warn
