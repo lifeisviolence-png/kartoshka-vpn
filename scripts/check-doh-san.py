@@ -15,12 +15,14 @@ import json
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ROOT / "shared" / "dns-providers.json"
 OPENSSL = "openssl"
+ATTEMPTS = 3
 
 
 def tcp_reachable(host: str, port: int = 443, timeout: float = 6.0) -> bool:
@@ -69,6 +71,30 @@ def verify(ip: str, sni: str) -> tuple[bool, str]:
     return True, ""
 
 
+def check_ip(ip: str, sni: str) -> tuple[bool, str, bool]:
+    """Retry transient runner/network failures, but never hide a real failure.
+
+    GitHub runners occasionally drop the first TCP connection to a public
+    resolver; a certificate rotation or a blocked address still fails all
+    attempts and is reported below.
+    """
+    last_detail = ""
+    reachable = False
+    for attempt in range(1, ATTEMPTS + 1):
+        if not tcp_reachable(ip):
+            last_detail = "TCP 443 is unreachable"
+        else:
+            reachable = True
+            ok, detail = verify(ip, sni)
+            if ok:
+                return True, "", True
+            last_detail = detail
+        if attempt < ATTEMPTS:
+            print(f"RETRY {ip}: {last_detail} (attempt {attempt}/{ATTEMPTS})")
+            time.sleep(attempt * 2)
+    return False, last_detail, reachable
+
+
 def main() -> int:
     data = json.loads(PROVIDERS.read_text(encoding="utf-8"))
     providers = data.get("providers", [])
@@ -95,16 +121,13 @@ def main() -> int:
             failures.append(f"{name}: ipUrl host {ip_host} is not in bootstrap {bootstrap}")
         for ip in bootstrap:
             is_v6 = ":" in ip
-            if not tcp_reachable(ip):
-                if is_v6:
-                    skipped6 += 1
-                    print(f"SKIP {name} {ip}: no IPv6 route on this runner")
-                else:
-                    failures.append(f"{name} {ip}: TCP 443 is unreachable")
-                continue
-            ok, detail = verify(ip, sni)
+            ok, detail, reachable = check_ip(ip, sni)
             if not ok:
-                failures.append(f"{name} {ip}: certificate does not verify for the IP: {detail}")
+                if is_v6 and not reachable:
+                    skipped6 += 1
+                    print(f"SKIP {name} {ip}: {detail} (no IPv6 route on this runner)")
+                else:
+                    failures.append(f"{name} {ip}: {detail}")
                 continue
             if is_v6:
                 checked6 += 1
