@@ -226,8 +226,18 @@ class CdpPage {
   }
 
   async screenshot(path) {
-    const result = await this.send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(path, Buffer.from(result.data, 'base64'));
+    try {
+      const result = await this.send('Page.captureScreenshot', { format: 'png' }, 15000);
+      writeFileSync(path, Buffer.from(result.data, 'base64'));
+      log(`screenshot saved: ${path}`);
+      return true;
+    } catch (error) {
+      // A screenshot is an artifact, not a functional assertion. WebView 113
+      // sometimes stops answering Page.captureScreenshot after the VPN service
+      // is stopped; the tunnel checks above are already conclusive.
+      console.error('[ui-cdp] screenshot failed:', error.message);
+      return false;
+    }
   }
 
   close() {
@@ -384,6 +394,10 @@ async function main() {
     if (existsSync(DIRECT_LOG) && /GET \//.test(readFileSync(DIRECT_LOG, 'utf8'))) {
       await failWithPage(page, 'request reached 8080 directly; TUN was bypassed');
     }
+
+    // Capture the connected state while the WebView is still rendering the
+    // tunnel. The post-disconnect capture below is best-effort only.
+    await page.screenshot(SHOT);
 
     await page.click('.connect-button[data-action="toggle"]');
     await page.waitFor(`(() => {
