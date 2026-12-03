@@ -86,8 +86,10 @@ public class ProbeActivity extends Activity {
                 byte[] buffer = new byte[1024];
                 DatagramPacket response = new DatagramPacket(buffer, buffer.length);
                 socket.receive(response);
-                int flags = buffer[2] & 0xFF;
-                int rcode = flags & 0x0F;
+                // DNS header: byte 2 is QR/opcode/AA/TC/RD, byte 3 is
+                // RA/Z/AD/CD/RCODE. Reading the low nibble of byte 2 printed
+                // a bogus rcode even for a successful answer.
+                int rcode = buffer[3] & 0x0F;
                 int answers = ((buffer[6] & 0xFF) << 8) | (buffer[7] & 0xFF);
                 Log.i(TAG, "PROBE_DNS_OK server=192.0.2.53 rcode=" + rcode
                         + " answers=" + answers + " bytes=" + response.getLength());

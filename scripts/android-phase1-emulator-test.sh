@@ -393,7 +393,7 @@ if [ "$MODE" = "full" ]; then
   timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action dns || true
   DNS_RESULT=0
   for _ in $(seq 1 30); do
-    if probe_log_has 'PROBE_DNS_OK'; then DNS_RESULT=1; break; fi
+    if probe_log_has 'PROBE_DNS_OK.*rcode=0.*answers=[1-9]'; then DNS_RESULT=1; break; fi
     if probe_log_has 'PROBE_DNS_FAIL'; then break; fi
     sleep 2
   done
@@ -402,7 +402,7 @@ if [ "$MODE" = "full" ]; then
     echo 'ERROR: probe DNS query did not receive an answer through the tunnel'
     exit 1
   fi
-  timeout 30 adb logcat -d -s KPV_PROBE:* | grep -q 'answers=[1-9]'
+  timeout 30 adb logcat -d -s KPV_PROBE:* | grep -q 'PROBE_DNS_ANSWER'
   if ! grep -q 'CONNECT 1.1.1.1:443' "$SOCKS_LOG"; then
     echo 'ERROR: DoH request did not reach 1.1.1.1:443 through the SOCKS proxy'
     cat "$SOCKS_LOG" || true
@@ -474,7 +474,7 @@ if [ "$MODE" = "full" ]; then
   for _ in $(seq 1 40); do
     timeout 30 adb shell am start -n "$PROBE_PKG/.ProbeActivity" --es action dns >/dev/null 2>&1 || true
     sleep 5
-    if probe_log_has 'PROBE_DNS_OK'; then RECOVERED=1; break; fi
+    if probe_log_has 'PROBE_DNS_OK.*rcode=0.*answers=[1-9]'; then RECOVERED=1; break; fi
   done
   NET_END=$(date +%s)
   echo "NETWORK_RECOVERY_SECONDS=$((NET_END - NET_START))"
