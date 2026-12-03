@@ -117,6 +117,42 @@ PY
   return 0
 }
 
+# On a phone the sidebar hides item labels (CSS max-width: 760px), so
+# uiautomator cannot find the word "Настройки". The five nav buttons are still
+# clickable nodes; settings is the fourth one from the top.
+tap_settings_nav() {
+  dump_ui || return 1
+  local point
+  point="$(python3 - "$UI_XML" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit
+items = []
+for node in root.iter('node'):
+    if node.attrib.get('clickable') != 'true':
+        continue
+    match = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.attrib.get('bounds', ''))
+    if not match:
+        continue
+    x1, y1, x2, y2 = map(int, match.groups())
+    if x2 <= 200 and 40 <= y2 - y1 <= 140:
+        items.append(((y1 + y2) // 2, (x1 + x2) // 2))
+items.sort()
+if len(items) >= 4:
+    y, x = items[3]
+    print(x, y)
+PY
+)"
+  if [ -z "$point" ]; then return 1; fi
+  timeout 30 adb shell input tap $point
+  sleep 3
+  return 0
+}
+
 confirm_consent_if_present() {
   for _ in $(seq 1 20); do
     if timeout 30 adb shell dumpsys window windows 2>/dev/null | grep -q 'com.android.vpndialogs'; then
@@ -447,10 +483,21 @@ if [ "$MODE" = "full" ]; then
   fi
   timeout 60 adb shell am start -n "$ACTIVITY" || true
   sleep 5
-  if dump_ui && grep -Eq 'Уведомления запрещены|Notifications are denied' "$UI_XML"; then
+  POST_HINT=0
+  if tap_settings_nav; then
+    for _ in 1 2 3 4 5; do
+      timeout 30 adb shell input swipe 540 1900 540 600 250 >/dev/null 2>&1 || true
+      sleep 1
+      if dump_ui && grep -Eq 'Уведомления запрещены|Notifications are denied' "$UI_XML"; then
+        POST_HINT=1
+        break
+      fi
+    done
+  fi
+  if [ "$POST_HINT" = 1 ]; then
     echo 'POST_NOTIFICATIONS_UI_HINT_OK'
   else
-    echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: WebView text not exposed to uiautomator'
+    echo 'POST_NOTIFICATIONS_UI_HINT_UNVERIFIED: notification hint was not found in the settings page'
   fi
   echo 'POST_NOTIFICATIONS_RUNTIME_OK'
   timeout 30 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
@@ -649,22 +696,22 @@ if [ "$LOCAL_NETWORK_TEST" = 1 ]; then
   ensure_started "$CONFIG"
   timeout 60 adb shell am start -n "$ACTIVITY" || true
   sleep 6
-  # The bottom navigation is scrollable on a 1080x2274 screen; the home quick
-  # action "Маршрут" opens the same settings page and is always visible.
-  if tap_text 'Настройки' || tap_text 'Settings' || tap_text 'Маршрут' || tap_text 'Route'; then
-    sleep 3
+  LOCAL_HINT=0
+  if tap_text 'Настройки' || tap_text 'Settings' || tap_settings_nav; then
     # The Android section is below the first viewport.
-    for _ in 1 2 3; do
+    for _ in 1 2 3 4 5; do
       timeout 30 adb shell input swipe 540 1900 540 500 250 >/dev/null 2>&1 || true
       sleep 1
+      if dump_ui && grep -Eq 'Недоступно на Android 12 и ниже|Unavailable on Android 12 and older' "$UI_XML"; then
+        LOCAL_HINT=1
+        break
+      fi
     done
-    if dump_ui && grep -Eq 'Недоступно на Android 12 и ниже|Unavailable on Android 12 and older' "$UI_XML"; then
-      echo 'LOCAL_NETWORK_HINT_OK'
-    else
-      echo 'LOCAL_NETWORK_HINT_UNVERIFIED: WebView text not exposed to uiautomator'
-    fi
+  fi
+  if [ "$LOCAL_HINT" = 1 ]; then
+    echo 'LOCAL_NETWORK_HINT_OK'
   else
-    echo 'LOCAL_NETWORK_HINT_UNVERIFIED: settings navigation was not found'
+    echo 'LOCAL_NETWORK_HINT_UNVERIFIED: local-network warning was not found in the settings page'
   fi
 fi
 
