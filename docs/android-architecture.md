@@ -434,6 +434,67 @@ VPN при загрузке, старте пользователя и смене
 гарантию приложения. Гарантированный системный путь — загрузка/старт
 пользователя; он проверен.
 
+Порядок проверок в CI важен: `onRevoke` выполняется до always-on. Если
+always-on уже активен, второй `VpnService` не может забрать туннель:
+`Vpn.prepare()` возвращает false для нового пакета, пока always-on-пакет
+текущий. Поэтому CI сначала проверяет отзыв согласия вторым приложением,
+восстанавливает обычное подключение, и только затем включает always-on и
+перезагружает эмулятор.
+
+Для тестового согласия CI использует `cmd appops set --uid <uid> ACTIVATE_VPN
+allow`, а не запись package-mode. На API 35 запись package-mode из shell без
+проверенного пакета не сохраняется, и `cmd appops get` показывает
+`No operations`; UID-режим — тот же fallback, который
+`VpnService.prepare()` читает, когда package-mode равен default. Это только
+тестовая настройка эмулятора, в приложении она не используется.
+
+### Разрешения Tauri и диагностика
+
+Команды Android-плагина должны быть перечислены в `plugins/build.rs`
+(`COMMANDS`), в `plugins/permissions/default.toml` и в
+`src-tauri/capabilities/default.json`. Если команда есть в обработчике
+Rust/Kotlin, но отсутствует в `COMMANDS`, Tauri отклоняет вызов из UI:
+подключение и `info` молча не доходят до службы. В фазе 1.5 список был
+неполным (`ping`, `start_test`, `stop_test`, `status`), поэтому UI не мог
+вызвать `android_info`, `android_connect`, `android_open_notification_settings`
+и остальные команды. Список синхронизирован, добавлен тест
+`tests/plugin-permissions.test.js`, который сверяет обработчик, `COMMANDS` и
+`default.toml`. После исправления в logcat появляется
+`KPV_PHASE1: info sdk=... notificationsGranted=...`.
+
+### Итог проверок в CI
+
+Финальный прогон Android: `47060670114` (commit `614d95b`), Desktop builds:
+`47060677743`. Все job'ы зелёные: build, release-size x86_64 и arm64-v8a,
+эмуляторы API 30, 34, 35, 36.
+
+Подтверждено в API 34:
+
+- `DOH_SAN_OK providers=4 ipv4=8` — IP SAN всех адресов из
+  `shared/dns-providers.json`.
+- `PROBE_DNS_OK server=192.0.2.53 rcode=0 answers=2`, `DNS_E2E_OK`, строки
+  ядра `taking detour [dns-out]`, `from udp:... [tun-in -> dns-out]`,
+  `from DNS accepted https://1.1.1.1/dns-query [dns-query -> proxy]`.
+- `AUTO_NOTIFICATION_OK` — в авто-режиме нет страны и имени узла.
+- `POST_NOTIFICATIONS_STATE ... granted=false`, `POST_NOTIFICATIONS_UI_HINT_OK`,
+  `POST_NOTIFICATIONS_RUNTIME_OK` — отказ не убивает службу и туннель.
+- `NETWORK_RECOVERY_SECONDS=35`, `NETWORK_CHANGE_CORE_KEPT`,
+  `NETWORK_CHANGE_OK`, `EXCLUDED_APP_OK` — после смены сети приложение,
+  исключённое из туннеля, ходит напрямую.
+- `HEALTH_RESTART_OK`, `HEALTH_RECOVERY_SECONDS=29`, `HEALTH_RECOVERY_OK`.
+- `ON_REVOKE_OK`, `REVOKE_CONSENT_REQUIRED`, `REVOKE_CONSENT_OK` — отзыв
+  согласия, остановка службы, уведомление и повторный запрос согласия.
+- `ALWAYS_ON_CONFIGURED`, `ALWAYS_ON_REBOOT_OK` — автозапуск после перезагрузки.
+- `ALWAYS_ON_KILL_UNVERIFIED` — Android 14 не перезапускает always-on по
+  SIGKILL; это ограничение платформы, а не приложения.
+- `SHORTCUT_OK kpv_toggle`; `TILE_UNVERIFIED` — `cmd statusbar add-tile`
+  возвращает успех, но плитка не появляется в `dumpsys statusbar`, поэтому
+  плитка не считается проверенной.
+
+API 30: `LOCAL_NETWORK_HINT_OK`, `PHASE15_SMOKE_OK api=30`. API 35 и 36:
+`PHASE15_SMOKE_OK`. Release-манифест: `RELEASE_MANIFEST_OK package=ru.kartoshka.vpn
+permissions=6`, `16KB_ALIGNMENT_OK` для обеих ABI.
+
 ### Что осталось за пределами фазы 1.5
 
 - Реальный телефон, реальные VLESS Reality/XHTTP/Trojan/Hysteria2-серверы,

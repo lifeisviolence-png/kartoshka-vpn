@@ -1,3 +1,44 @@
+## Android Phase 1.5 — проверки без релиза
+- DNS в Android-конфиге: добавлен outbound `dns-out` и правило
+  `tun-in:53 -> dns-out`. В CI API 34 подтверждён полный путь
+  `tun-in -> dns-out -> DoH -> proxy`: `PROBE_DNS_OK server=192.0.2.53
+  rcode=0 answers=2`, `DNS_E2E_OK`, строки ядра `taking detour [dns-out]` и
+  `from DNS accepted https://1.1.1.1/dns-query [dns-query -> proxy]`.
+- IP SAN всех DoH-адресов проверяется в CI: `DOH_SAN_OK providers=4 ipv4=8`.
+  Quad9 `149.112.112.112` иногда недоступен с runner, проверка повторяется.
+- Health-check после смены сети: `NETWORK_RECOVERY_SECONDS=35`,
+  `NETWORK_CHANGE_CORE_KEPT`; после трёх неудач ядро перезапускается,
+  `HEALTH_RECOVERY_SECONDS=29`, `HEALTH_RECOVERY_OK`. Приложение, исключённое
+  из туннеля, продолжает ходить напрямую: `EXCLUDED_APP_OK`.
+- POST_NOTIFICATIONS: отказ `pm revoke` не останавливает службу и туннель;
+  `POST_NOTIFICATIONS_STATE ... granted=false`, `POST_NOTIFICATIONS_UI_HINT_OK`,
+  `POST_NOTIFICATIONS_RUNTIME_OK`.
+- onRevoke: второе приложение забирает VPN, служба останавливается,
+  показывается уведомление об отзыве, повторное подключение снова требует
+  согласия. Подтверждено `ON_REVOKE_OK`, `REVOKE_CONSENT_REQUIRED`,
+  `REVOKE_CONSENT_OK`.
+- Always-on: `ALWAYS_ON_CONFIGURED`, `ALWAYS_ON_REBOOT_OK` после перезагрузки
+  эмулятора API 34. `ALWAYS_ON_KILL_UNVERIFIED`: Android 14 не перезапускает
+  always-on по SIGKILL, это ограничение платформы.
+- Авто-режим: уведомление нейтральное, без страны и имени узла
+  (`AUTO_NOTIFICATION_OK`); libXray не даёт достоверного активного узла.
+- Локальная сеть до API 33: на API 30 показывается недоступность, VPN
+  поднимается (`LOCAL_NETWORK_HINT_OK`, `PHASE15_SMOKE_OK api=30`).
+- Быстрый ярлык `kpv_toggle` зарегистрирован (`SHORTCUT_OK`). Плитка Quick
+  Settings не подтверждена: `TILE_UNVERIFIED`, `cmd statusbar add-tile`
+  возвращает успех, но плитка не появляется в `dumpsys statusbar`.
+- Исправлены Tauri permissions Android-плагина: `plugins/build.rs` и
+  `permissions/default.toml` теперь содержат все команды, в
+  `src-tauri/capabilities/default.json` добавлен `vpn:default`. Без этого UI
+  не мог вызвать `android_info`, `android_connect` и другие команды. Добавлен
+  тест `tests/plugin-permissions.test.js`.
+- CI: финальный Android-прогон `47060670114` (commit `614d95b`) и Desktop
+  builds `47060677743` зелёные; API 30/34/35/36, release-size x86_64 и
+  arm64-v8a, `RELEASE_MANIFEST_OK`, `16KB_ALIGNMENT_OK`.
+- Android-релиз не публиковался. Проверки на реальном телефоне, реальные
+  VLESS Reality/XHTTP/Trojan/Hysteria2-серверы, DNS-утечки и внешний IP
+  остаются в `docs/android-verification.md`.
+
 ## v0.9.10 — обновление на macOS, подпись релиза и устойчивость
 - Исправлена установка обновления при активном VPN: клиент сначала штатно
   отключает туннель, восстанавливает системный proxy и только затем запускает
