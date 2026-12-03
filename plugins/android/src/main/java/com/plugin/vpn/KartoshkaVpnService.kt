@@ -21,7 +21,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.provider.Settings
 import android.util.Log
 import libXray.LibXray
 import org.json.JSONArray
@@ -339,9 +338,14 @@ class KartoshkaVpnService : VpnService() {
 
     private fun isAlwaysOnVpnEnabled(): Boolean {
         return try {
-            Settings.Secure.getString(contentResolver, "always_on_vpn_app") == packageName
+            // Settings.Secure.ALWAYS_ON_VPN_APP is @hide and throws
+            // SecurityException for third-party apps on Android 12+. The
+            // public VpnService.isAlwaysOn() asks VpnManager whether this
+            // package is the current always-on VPN app, which is exactly what
+            // the sticky/null-intent decision needs.
+            isAlwaysOn()
         } catch (error: Throwable) {
-            Log.w(TAG, "always-on setting read failed: ${error.javaClass.simpleName}")
+            Log.w(TAG, "always-on state read failed: ${error.javaClass.simpleName}")
             false
         }
     }
