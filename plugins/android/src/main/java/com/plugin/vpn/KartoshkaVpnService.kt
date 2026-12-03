@@ -117,15 +117,21 @@ class KartoshkaVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var coreStarted = false
     private var destroying = false
-    private var restarting = false
-    private var restartAttempts = 0
+    // Written by the restart thread and read by the main-thread health
+    // runnable. Without @Volatile the main thread may keep seeing a stale
+    // "restarting" value and defer health checks for minutes.
+    @Volatile private var restarting = false
+    @Volatile private var restartAttempts = 0
     private var lastBundleJson: String? = null
     private var underlyingNetwork: Network? = null
     private var connectivity: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var healthFailures = 0
-    private var healthChecking = false
+    @Volatile private var healthFailures = 0
+    @Volatile private var healthChecking = false
+    // Set after a core restart so the first successful probe is reported as a
+    // recovery even though the failure counter was reset for the new core.
+    @Volatile private var healthRecoveryPending = false
     @Volatile private var healthPort = 0
     @Volatile private var healthUser = ""
     @Volatile private var healthPass = ""
@@ -177,7 +183,10 @@ class KartoshkaVpnService : VpnService() {
                     healthChecking = false
                     if (!running) return@post
                     if (ok) {
-                        if (healthFailures > 0) Log.i(TAG, "health probe recovered")
+                        if (healthFailures > 0 || healthRecoveryPending) {
+                            Log.i(TAG, "health probe recovered")
+                        }
+                        healthRecoveryPending = false
                         healthFailures = 0
                     } else {
                         healthFailures += 1
@@ -515,6 +524,7 @@ class KartoshkaVpnService : VpnService() {
                 if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
                 updateNotification(connectionText(), activeCountry)
                 Log.i(TAG, "core restarted: ${xrayRunning()}")
+                healthRecoveryPending = true
                 // startCore() prepared a new random health port; the previous
                 // health runnable was removed by stopCore(). Resume probing the
                 // new listener, otherwise a single restart disables health
