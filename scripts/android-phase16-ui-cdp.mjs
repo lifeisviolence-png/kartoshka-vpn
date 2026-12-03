@@ -134,6 +134,17 @@ class CdpPage {
         this.pending.delete(message.id);
         if (message.error) reject(new Error(`${message.error.message} (${message.error.code})`));
         else resolve(message.result || {});
+      } else if (message.method === 'Runtime.consoleAPICalled') {
+        const args = (message.params?.args || [])
+          .map((item) => item.value ?? item.description ?? item.type)
+          .join(' ');
+        console.log(`[ui-cdp console:${message.params?.type || 'log'}]`, args);
+      } else if (message.method === 'Runtime.exceptionThrown') {
+        const details = message.params?.exceptionDetails;
+        console.error('[ui-cdp exception]', details?.exception?.description || details?.text || 'unknown');
+      } else if (message.method === 'Log.entryAdded') {
+        const entry = message.params?.entry;
+        console.log(`[ui-cdp log:${entry?.level || 'info'}]`, entry?.text || '');
       }
     });
   }
@@ -192,6 +203,19 @@ class CdpPage {
     return this.evaluate('document.body?.innerText || ""');
   }
 
+  async pageState() {
+    return this.evaluate(`(() => ({
+      text: (document.body?.innerText || '').slice(0, 1600),
+      input: Boolean(document.querySelector('#import-input')),
+      inputValue: document.querySelector('#import-input')?.value || '',
+      apply: Boolean(document.querySelector('[data-action="apply-import"]')),
+      toggle: Boolean(document.querySelector('[data-action="toggle"]')),
+      modalError: document.querySelector('.modal-error')?.innerText || '',
+      errorBox: document.querySelector('.error-box')?.innerText || '',
+      modal: (document.querySelector('.modal')?.innerText || '').slice(0, 1000)
+    }))()`);
+  }
+
   async screenshot(path) {
     const result = await this.send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(path, Buffer.from(result.data, 'base64'));
@@ -223,6 +247,7 @@ async function connectPage() {
   const page = new CdpPage(ws);
   await page.send('Runtime.enable');
   await page.send('Page.enable');
+  await page.send('Log.enable');
   log('page', target.url || '(no url)');
   return page;
 }
@@ -233,6 +258,13 @@ async function failWithPage(page, message) {
     console.error('[ui-cdp] page text tail:\n' + text.slice(-4000));
     await page.screenshot(SHOT);
     console.error(`[ui-cdp] screenshot: ${SHOT}`);
+    try {
+      adb(['shell', 'uiautomator', 'dump', '/sdcard/kpv-ui-cdp.xml']);
+      writeFileSync('/tmp/kpv-ui-cdp.xml', adb(['shell', 'cat', '/sdcard/kpv-ui-cdp.xml']));
+      console.error('[ui-cdp] ui dump: /tmp/kpv-ui-cdp.xml');
+    } catch (dumpError) {
+      console.error('[ui-cdp] ui dump failed:', dumpError.message);
+    }
   } catch (error) {
     console.error('[ui-cdp] could not capture page state:', error.message);
   }
@@ -262,21 +294,33 @@ async function main() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     })()`);
+    log('import input ready', JSON.stringify(await page.pageState()));
     await page.click('[data-action="import"]');
 
     // A clean VLESS link applies without a result dialog. If the parser shows
     // warnings, accept the import through the visible confirmation button.
-    await page.waitFor(`Boolean(document.querySelector('[data-action="apply-import"]'))
-      || (!document.querySelector('#import-input') && Boolean(document.querySelector('[data-action="toggle"]')))`,
-    30000, 'import result');
-    if (await page.evaluate(`Boolean(document.querySelector('[data-action="apply-import"]'))`)) {
+    let importState = null;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      importState = await page.pageState();
+      log(`import state ${attempt}`, JSON.stringify(importState));
+      if (importState.apply || (!importState.input && importState.toggle)) break;
+      await sleep(1000);
+    }
+    if (importState?.apply) {
       await page.click('[data-action="apply-import"]');
     }
-    await page.waitFor(`(() => {
-      const error = document.querySelector('.modal-error, .error-box');
-      if (error) return false;
-      return Boolean(document.querySelector('[data-action="toggle"]')) && !document.querySelector('#import-input');
-    })()`, 30000, 'imported node');
+    let importedState = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      importedState = await page.pageState();
+      if (importedState.toggle && !importedState.input
+        && !importedState.modalError && !importedState.errorBox) break;
+      if (attempt % 5 === 0) log(`post-import state ${attempt}`, JSON.stringify(importedState));
+      await sleep(1000);
+    }
+    if (!importedState?.toggle || importedState.input
+      || importedState.modalError || importedState.errorBox) {
+      await failWithPage(page, `imported node not ready: ${JSON.stringify(importedState)}`);
+    }
 
     await page.click('.connect-button[data-action="toggle"]');
     try {
