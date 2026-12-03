@@ -1,4 +1,15 @@
-const COMMANDS: &[&str] = &["ping", "start_test", "stop_test", "status"];
+const COMMANDS: &[&str] = &[
+  "ping",
+  "start_test",
+  "stop_test",
+  "status",
+  "android_connect",
+  "android_disconnect",
+  "android_apps",
+  "android_notification_permission",
+  "android_info",
+  "android_open_notification_settings",
+];
 
 fn main() {
   tauri_plugin::Builder::new(COMMANDS)

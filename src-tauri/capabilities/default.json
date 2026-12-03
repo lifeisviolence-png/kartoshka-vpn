@@ -3,6 +3,7 @@
   "description": "Основные разрешения КартошкаVPN",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "vpn:default"
   ]
 }

@@ -20,7 +20,10 @@ const profile = { rules: [{ target: 'direct', domains: ['domain:ru'] }] };
 
 test('src/dns-providers.js совпадает с shared/dns-providers.json', () => {
   const generated = readFileSync(new URL('../src/dns-providers.js', import.meta.url), 'utf8');
-  assert.equal(generated, renderModule(source), 'перегенерируйте: node scripts/gen-dns-providers.mjs');
+  // Windows checkout converts the generated file to CRLF; compare content, not
+  // the checkout's line ending policy.
+  const lf = (text) => text.replace(/\r\n/g, '\n');
+  assert.equal(lf(generated), lf(renderModule(source)), 'перегенерируйте: node scripts/gen-dns-providers.mjs');
 });
 
 test('у каждого провайдера есть IPv4 bootstrap и IP-адрес для конфига ядра', () => {

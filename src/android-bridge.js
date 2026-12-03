@@ -5,12 +5,14 @@ const plugin = (command, args = {}) => invoke(`plugin:vpn|${command}`, args);
 
 /**
  * Android side of the bridge. It talks only to tauri-plugin-vpn: the service
- * receives a complete Xray config and never opens a local TCP control port.
+ * receives a complete Xray config. Its only TCP listener is the loopback
+ * health-check inbound with a random port and password; there is no control
+ * port and no user-facing proxy.
  */
 export const androidBridge = {
   isAndroid: true,
 
-  async connect({ config, splitMode = 'off', includePackages = [], excludePackages = [], localNetwork = false, nodeLabel = '', country = '' }) {
+  async connect({ config, splitMode = 'off', includePackages = [], excludePackages = [], localNetwork = false, nodeLabel = '', country = '', autoMode = false }) {
     return plugin('android_connect', {
       payload: {
         configJson: JSON.stringify(config),
@@ -19,7 +21,8 @@ export const androidBridge = {
         excludePackages,
         localNetwork,
         nodeLabel,
-        country
+        country,
+        autoMode
       }
     });
   },
@@ -42,7 +45,15 @@ export const androidBridge = {
     return plugin('android_notification_permission');
   },
 
-  // Android has no system proxy and no local HTTP/SOCKS listener.
+  async info() {
+    return plugin('android_info');
+  },
+
+  async openNotificationSettings() {
+    return plugin('android_open_notification_settings');
+  },
+
+  // Android has no system proxy and no user-facing HTTP/SOCKS listener.
   async loadSecureState() { return null; },
   // Phase 1 keeps the subscription list in localStorage; the last tunnel
   // bundle is encrypted by the service with Android Keystore. Phase 3 moves
@@ -83,8 +94,8 @@ export const androidBridge = {
   async probeNodeLatency() { return null; },
   async lookupCountries() { return []; },
   async proxyLatency() { return null; },
-  // A probe would need a local listener or an external request. Phase 1 uses
-  // the service status instead; the UI must not claim an external IP.
+  // An external-IP probe would need a separate request path. Phase 1 uses the
+  // service status instead; the UI must not claim an external IP.
   async probeInternet() { return null; },
   async readLogs() { return ''; },
   async proxyDiagnostics() { return ''; },

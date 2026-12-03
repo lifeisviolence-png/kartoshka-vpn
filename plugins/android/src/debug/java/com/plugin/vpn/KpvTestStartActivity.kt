@@ -59,6 +59,34 @@ class KpvTestStartActivity : Activity() {
                 }
                 service.action = KartoshkaVpnService.ACTION_START
                 service.putExtra(KartoshkaVpnService.EXTRA_CONFIG, config)
+                service.putExtra(
+                    KartoshkaVpnService.EXTRA_SPLIT_MODE,
+                    intent.getStringExtra(KartoshkaVpnService.EXTRA_SPLIT_MODE) ?: "off"
+                )
+                service.putStringArrayListExtra(
+                    KartoshkaVpnService.EXTRA_INCLUDE,
+                    intent.getStringArrayListExtra(KartoshkaVpnService.EXTRA_INCLUDE) ?: arrayListOf()
+                )
+                service.putStringArrayListExtra(
+                    KartoshkaVpnService.EXTRA_EXCLUDE,
+                    intent.getStringArrayListExtra(KartoshkaVpnService.EXTRA_EXCLUDE) ?: arrayListOf()
+                )
+                service.putExtra(
+                    KartoshkaVpnService.EXTRA_LOCAL_NETWORK,
+                    intent.getBooleanExtra(KartoshkaVpnService.EXTRA_LOCAL_NETWORK, false)
+                )
+                service.putExtra(
+                    KartoshkaVpnService.EXTRA_NODE_LABEL,
+                    intent.getStringExtra(KartoshkaVpnService.EXTRA_NODE_LABEL) ?: ""
+                )
+                service.putExtra(
+                    KartoshkaVpnService.EXTRA_COUNTRY,
+                    intent.getStringExtra(KartoshkaVpnService.EXTRA_COUNTRY) ?: ""
+                )
+                service.putExtra(
+                    KartoshkaVpnService.EXTRA_AUTO_MODE,
+                    intent.getBooleanExtra(KartoshkaVpnService.EXTRA_AUTO_MODE, false)
+                )
                 startServiceCompat(service)
             }
         }

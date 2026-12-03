@@ -43,7 +43,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::android_connect,
       commands::android_disconnect,
       commands::android_apps,
-      commands::android_notification_permission
+      commands::android_notification_permission,
+      commands::android_info,
+      commands::android_open_notification_settings
     ])
     .setup(|app, api| {
       #[cfg(mobile)]

@@ -287,6 +287,14 @@ export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = n
   }
   if (needsDirect) outbounds.push({ tag: 'direct', protocol: 'freedom' });
   if (needsBlock) outbounds.push({ tag: 'block', protocol: 'blackhole' });
+  // TUN carries raw IP packets, so a DNS query from an Android app is just
+  // UDP/TCP to port 53. It must be handed to the built-in DNS module instead of
+  // being forwarded as a plain DNS packet; the DNS module then applies its DoH
+  // servers and the `dns-query` proxy rule below. Without this outbound the
+  // built-in DNS is never used by TUN traffic.
+  if (dnsMode === 'builtin' && (rules.length || forceDns)) {
+    outbounds.push({ tag: 'dns-out', protocol: 'dns' });
+  }
   // Built-in DNS must not leak to the provider: match its internal queries by tag
   // (documented for Xray 26.10.31) and send them through the same proxy outbound.
   if (dnsMode === 'builtin' && (rules.length || forceDns)) {
@@ -312,9 +320,9 @@ export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = n
 }
 
 /**
- * Android configuration: one TUN inbound instead of HTTP/SOCKS listeners.
- * The app must not open any TCP listener on loopback, so this function is the
- * only supported way to build a config for the Android service.
+ * Android configuration: one TUN inbound instead of the desktop HTTP/SOCKS
+ * listeners. The service adds its own loopback-only health-check SOCKS inbound
+ * at runtime; there is no user-facing proxy listener.
  */
 export function buildAndroidXrayConfig(nodes, selectedId, routeMode, routingProfile = null, options = {}) {
   const mtu = options.mtu === undefined ? ANDROID_TUN_MTU : Number(options.mtu);
@@ -335,6 +343,13 @@ export function buildAndroidXrayConfig(nodes, selectedId, routeMode, routingProf
     settings: { name: ANDROID_TUN_NAME, mtu },
     ...(sniffing ? { sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true } } : {})
   }];
+  // Android's resolver sends queries to the DNS server configured on the TUN.
+  // Catch every port-53 packet entering the TUN and let the built-in DNS module
+  // answer it through the proxy. The rule is first so no domain/IP rule can
+  // send a DNS packet around the DoH path.
+  if (config.routing?.rules) {
+    config.routing.rules.unshift({ type: 'field', inboundTag: ['tun-in'], port: '53', outboundTag: 'dns-out' });
+  }
   // No access log in production: destinations and credentials must not land in
   // app-private files. The service adds the fd through `env.xray.tun.fd`.
   if (config.log) delete config.log.access;

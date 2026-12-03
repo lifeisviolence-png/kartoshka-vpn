@@ -5,6 +5,15 @@ Default permissions for the plugin
 #### This default permission set includes the following:
 
 - `allow-ping`
+- `allow-start-test`
+- `allow-stop-test`
+- `allow-status`
+- `allow-android-connect`
+- `allow-android-disconnect`
+- `allow-android-apps`
+- `allow-android-notification-permission`
+- `allow-android-info`
+- `allow-android-open-notification-settings`
 
 ## Permission Table
 
@@ -14,6 +23,162 @@ Default permissions for the plugin
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`vpn:allow-android-apps`
+
+</td>
+<td>
+
+Enables the android_apps command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-apps`
+
+</td>
+<td>
+
+Denies the android_apps command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-connect`
+
+</td>
+<td>
+
+Enables the android_connect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-connect`
+
+</td>
+<td>
+
+Denies the android_connect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-disconnect`
+
+</td>
+<td>
+
+Enables the android_disconnect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-disconnect`
+
+</td>
+<td>
+
+Denies the android_disconnect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-info`
+
+</td>
+<td>
+
+Enables the android_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-info`
+
+</td>
+<td>
+
+Denies the android_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-notification-permission`
+
+</td>
+<td>
+
+Enables the android_notification_permission command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-notification-permission`
+
+</td>
+<td>
+
+Denies the android_notification_permission command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-open-notification-settings`
+
+</td>
+<td>
+
+Enables the android_open_notification_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-open-notification-settings`
+
+</td>
+<td>
+
+Denies the android_open_notification_settings command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

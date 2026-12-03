@@ -51,3 +51,15 @@ pub(crate) async fn android_notification_permission<R: Runtime>(
 ) -> Result<NotificationPermission> {
     app.vpn().notification_permission()
 }
+
+#[command]
+pub(crate) async fn android_info<R: Runtime>(app: AppHandle<R>) -> Result<AndroidInfo> {
+    app.vpn().android_info()
+}
+
+#[command]
+pub(crate) async fn android_open_notification_settings<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<NotificationSettingsResult> {
+    app.vpn().open_notification_settings()
+}

@@ -87,7 +87,8 @@ const state = {
   androidApps: [],
   androidAppsLoading: false,
   androidAppsError: '',
-  androidAppsQuery: ''
+  androidAppsQuery: '',
+  androidInfo: null
 };
 // Effective values: stored settings stay untouched until the user flips a switch,
 // so a migration never rewrites the old settings object.
@@ -749,6 +750,12 @@ function settingsMarkup() {
 
 function androidSettingsMarkup() {
   const split = ['include', 'exclude'].includes(state.settings?.androidSplit) ? state.settings.androidSplit : 'off';
+  const infoKnown = Boolean(state.androidInfo);
+  // Until the native info call returns, do not claim that the device is older
+  // than Android 13: that produced a false "unavailable" hint on API 34.
+  const localSupported = infoKnown ? state.androidInfo.localNetworkSupported !== false : true;
+  const localDisabled = split === 'off' || !infoKnown || !localSupported;
+  const notificationsDenied = state.androidInfo ? state.androidInfo.notificationsGranted === false : false;
   const selected = new Set(Array.isArray(state.settings?.androidPackages) ? state.settings.androidPackages : []);
   const query = String(state.androidAppsQuery || '').trim().toLowerCase();
   const apps = state.androidApps
@@ -764,11 +771,12 @@ function androidSettingsMarkup() {
   return `<div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.android.title'))}</span></div>
     <p class="muted small">${escapeHtml(t('settings.android.hint'))}</p>
     <div class="setting"><div><strong>${escapeHtml(t('settings.android.split'))}</strong><small>${escapeHtml(t('settings.android.splitHint'))}</small></div><select id="android-split" aria-label="${escapeHtml(t('settings.android.split'))}"><option value="off" ${split === 'off' ? 'selected' : ''}>${escapeHtml(t('settings.android.splitOff'))}</option><option value="include" ${split === 'include' ? 'selected' : ''}>${escapeHtml(t('settings.android.splitInclude'))}</option><option value="exclude" ${split === 'exclude' ? 'selected' : ''}>${escapeHtml(t('settings.android.splitExclude'))}</option></select></div>
-    <div class="setting"><div><strong>${escapeHtml(t('settings.android.localNetwork'))}</strong><small>${escapeHtml(t('settings.android.localNetworkHint'))}</small></div><label class="switch"><input type="checkbox" id="android-local-network" ${state.settings?.androidLocalNetwork ? 'checked' : ''} ${split === 'off' ? 'disabled' : ''}/><span></span></label></div>
+    <div class="setting"><div><strong>${escapeHtml(t('settings.android.localNetwork'))}</strong><small class="${localSupported ? '' : 'warn-text'}">${escapeHtml(t(localSupported ? 'settings.android.localNetworkHint' : 'settings.android.localNetworkUnsupported'))}</small></div><label class="switch"><input type="checkbox" id="android-local-network" ${state.settings?.androidLocalNetwork ? 'checked' : ''} ${localDisabled ? 'disabled' : ''}/><span></span></label></div>
     ${split === 'off' ? '' : `<div class="setting"><div><strong>${escapeHtml(t('settings.android.apps'))}</strong><small>${escapeHtml(t('settings.android.appsHint'))}</small></div><button class="button small" data-action="android-apps-refresh" ${state.androidAppsLoading ? 'disabled' : ''}>${icon('refresh', 14)}${escapeHtml(t('settings.android.appsRefresh'))}</button></div>
       <div class="android-app-tools"><input id="android-app-search" class="text-input" type="search" placeholder="${escapeHtml(t('settings.android.appsSearch'))}" value="${escapeHtml(state.androidAppsQuery || '')}"/></div>
       ${state.androidAppsLoading ? `<p class="muted small">${escapeHtml(t('settings.android.appsLoading'))}</p>` : state.androidAppsError ? `<p class="warn-text">${escapeHtml(t('settings.android.appsError', { error: state.androidAppsError }))}</p>` : apps.length ? `<div class="android-app-list">${appRows}</div>` : `<p class="muted small">${escapeHtml(t('settings.android.appsEmpty'))}</p>`}`}
-    <div class="setting"><div><strong>${escapeHtml(t('settings.android.notifications'))}</strong><small>${escapeHtml(t('settings.android.notificationsHint'))}</small></div><button class="button small" data-action="android-notifications">${escapeHtml(t('settings.android.notificationsButton'))}</button></div>
+    <div class="setting"><div><strong class="${notificationsDenied ? 'warn-text' : ''}">${escapeHtml(t('settings.android.notifications'))}</strong><small>${escapeHtml(t(notificationsDenied ? 'settings.android.notificationsDenied' : 'settings.android.notificationsHint'))}</small></div>${notificationsDenied ? `<button class="button small" data-action="android-notification-settings">${escapeHtml(t('settings.android.notificationsOpenSettings'))}</button>` : `<button class="button small" data-action="android-notifications">${escapeHtml(t('settings.android.notificationsButton'))}</button>`}</div>
+    ${state.androidInfo ? `<div class="setting"><div><small class="muted">${escapeHtml(t('settings.android.apiLevel', { sdk: state.androidInfo.sdkInt }))}</small></div></div>` : ''}
   </div>`;
 }
 
@@ -859,12 +867,23 @@ async function loadAndroidApps(force = false) {
   }
 }
 
+async function refreshAndroidInfo() {
+  if (!ANDROID) return null;
+  try {
+    state.androidInfo = await desktopBridge.info();
+  } catch {
+    return null;
+  }
+  if (state.activeNav === 'settings') render();
+  return state.androidInfo;
+}
+
 function bindEvents() {
   document.querySelectorAll('[data-server]').forEach((button) => button.addEventListener('click', () => selectServer(button.dataset.server)));
   document.querySelectorAll('[data-nav]').forEach((button) => button.addEventListener('click', async () => {
     state.activeNav = button.dataset.nav; render(); document.querySelector(`[data-focus-key="nav-${state.activeNav}"]`)?.focus();
     if (state.activeNav === 'logs') { await loadLogs(); await loadProxyDiagnostics(); if (state.activeNav === 'logs') render(); }
-    if (state.activeNav === 'settings' && ANDROID) void loadAndroidApps();
+    if (state.activeNav === 'settings' && ANDROID) { void refreshAndroidInfo(); void loadAndroidApps(); }
   }));
   document.querySelector('#android-split')?.addEventListener('change', (event) => {
     const split = ['include', 'exclude'].includes(event.target.value) ? event.target.value : 'off';
@@ -894,6 +913,15 @@ function bindEvents() {
       state.notice = { type: 'error', text: errorText(error) };
     }
     render();
+    window.setTimeout(() => { void refreshAndroidInfo(); }, 800);
+  });
+  document.querySelector('[data-action="android-notification-settings"]')?.addEventListener('click', async () => {
+    try {
+      await desktopBridge.openNotificationSettings();
+    } catch (error) {
+      state.notice = { type: 'error', text: errorText(error) };
+      render();
+    }
   });
   document.querySelectorAll('[data-group]').forEach((button) => button.addEventListener('click', () => {
     const key = button.dataset.group;
@@ -1587,7 +1615,8 @@ async function startSelected(node) {
         excludePackages: androidSplit === 'exclude' ? androidPackages : [],
         localNetwork: Boolean(state.settings?.androidLocalNetwork),
         nodeLabel: snapshotNode.name || '',
-        country: snapshotNode.country || ''
+        country: snapshotNode.country || '',
+        autoMode: pool.length > 1
       } : {})
     });
     if (result?.consentRequired) {
@@ -1811,6 +1840,16 @@ void (async () => {
     // The Android service owns the tunnel across WebView/Activity restarts.
     // Do not call disconnect() here: that would tear down an always-on VPN
     // every time the UI is opened.
+    await refreshAndroidInfo();
+    if (!state.androidInfo) {
+      // The plugin can still be attaching when the first call runs on a cold
+      // start; retry once before the UI decides that the API is unknown.
+      await sleep(800);
+      await refreshAndroidInfo();
+    }
+    if (state.androidInfo?.notificationsGranted === false) {
+      state.notice = { type: 'info', text: t('notice.androidNotificationsDenied') };
+    }
     try {
       const status = await desktopBridge.status();
       state.bridgeReady = true;
@@ -1846,6 +1885,11 @@ void (async () => {
   enrichCountries(state.servers.filter((node) => !node.countryCode).map((node) => node.id));
   render();
 })();
+if (typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (ANDROID && !document.hidden) void refreshAndroidInfo();
+  });
+}
 window.setInterval(() => { if (state.connection === 'connected') document.querySelectorAll('[data-duration]').forEach((item) => { item.textContent = formatDuration(); }); }, 1000);
 
 // Test hooks: the regression suite evaluates this file without a browser and

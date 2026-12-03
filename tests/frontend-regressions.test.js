@@ -358,3 +358,25 @@ test('TFO при активном подключении не рвёт сесс�
   assert.equal(h.state.notice.text, t('notice.fastReconnectDisabled'));
   assert.ok(h.state.logs.some((line) => line.includes(t('notice.fastReconnectDisabled'))));
 });
+test('Android API 30: локальная сеть показана как недоступная, отказ в уведомлениях виден', async () => {
+  const h = await setup({
+    native: true,
+    overrides: {
+      getCapabilities: () => ({ native: true, android: true }),
+      async info() { return { sdkInt: 30, notificationsGranted: false, localNetworkSupported: false }; },
+      async status() { return { running: false, message: null }; },
+      async watchHealth() {},
+      async watchTray() {},
+      async watchClientUpdate() {},
+      async requestNotificationPermission() { return { granted: false }; }
+    }
+  });
+  h.state.settings = { ...(h.state.settings || {}), androidSplit: 'exclude', androidLocalNetwork: false };
+  h.state.activeNav = 'settings';
+  const markup = h.settingsMarkup();
+  assert.match(markup, /Недоступно на Android 12 и ниже/);
+  assert.match(markup, /Открыть настройки уведомлений/);
+  assert.match(markup, /Android API 30/);
+  assert.match(markup, /id="android-local-network"[^>]*disabled/);
+  assert.equal(h.state.notice.text, t('notice.androidNotificationsDenied'));
+});
