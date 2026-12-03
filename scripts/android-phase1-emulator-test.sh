@@ -590,6 +590,12 @@ if [ "$MODE" = "full" ]; then
   echo '--- always-on: settings + process kill ---'
   timeout 30 adb shell settings put secure always_on_vpn_app "$PKG"
   timeout 30 adb shell settings put secure always_on_vpn_lockdown 0
+  ALWAYS_ON_SETTING="$(timeout 30 adb shell settings get secure always_on_vpn_app 2>/dev/null | tr -d '\r')"
+  if [ "$ALWAYS_ON_SETTING" != "$PKG" ]; then
+    echo "ERROR: always_on_vpn_app was not stored (got '$ALWAYS_ON_SETTING')"
+    exit 1
+  fi
+  echo 'ALWAYS_ON_CONFIGURED'
   timeout 30 adb shell input keyevent 3
   sleep 2
   timeout 60 adb root >/dev/null 2>&1 || true
@@ -605,8 +611,27 @@ if [ "$MODE" = "full" ]; then
   else
     timeout 30 adb shell am force-stop "$PKG" || true
   fi
+  sleep 2
+  if [ -n "$APP_PID" ]; then
+    if timeout 30 adb shell pidof "$PKG" 2>/dev/null | tr ' ' '\n' | grep -qx "$APP_PID"; then
+      echo 'ERROR: the app process is still alive after the kill'
+      exit 1
+    fi
+  fi
+  # Android evaluates always-on VPN on boot, user start and network changes,
+  # not as a death monitor for an arbitrary process kill. Give it a short
+  # window, then trigger the same network event a real phone sees when Wi-Fi
+  # comes back; the reboot check below covers the boot path.
+  sleep 10
   ALWAYS_ON=0
-  for _ in $(seq 1 90); do
+  if logcat_has 'tunnel started fd='; then ALWAYS_ON=1; fi
+  if [ "$ALWAYS_ON" != 1 ]; then
+    echo 'ALWAYS_ON_NETWORK_TRIGGER: toggling airplane mode after process kill'
+    timeout 30 adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
+    sleep 3
+    timeout 30 adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
+  fi
+  for _ in $(seq 1 80); do
     if logcat_has 'tunnel started fd='; then ALWAYS_ON=1; break; fi
     sleep 2
   done
