@@ -497,11 +497,14 @@ class KartoshkaVpnService : VpnService() {
             .setMtu(mtu)
             .addAddress("10.8.0.2", 32)
             .addRoute("0.0.0.0", 0)
-            .addAddress("fd00::2", 128)
-            .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
-            .addDnsServer("2606:4700:4700::1111")
             .setBlocking(true)
+
+        // Keep the Android TUN IPv4-only by default. Many proxy exits are
+        // IPv4-only; advertising an IPv6 default route makes Android prefer
+        // AAAA connections, which surface as ERR_CONNECTION_CLOSED instead
+        // of falling back quickly to IPv4. This does not disable IPv6 on the
+        // physical network; it only avoids black-holing IPv6 in the TUN.
 
         applySplitTunnelling(builder, bundle)
         if (bundle.optBoolean("localNetwork", false)) addLocalNetworkExclusions(builder)
@@ -683,14 +686,19 @@ class KartoshkaVpnService : VpnService() {
                 }
                 restartAttempts += 1
                 Log.i(TAG, "restarting core ($reason), attempt $restartAttempts")
-                stopCore()
                 val bundleJson = lastBundleJson ?: error("configuration is gone")
-                try {
-                    tun?.close()
-                } catch (_: Throwable) {
-                }
+                // Establish the replacement interface first. Android then
+                // keeps the VPN route installed while the old core is torn
+                // down and the new one starts, avoiding a direct-traffic
+                // window during recovery.
+                val previousTun = tun
                 val (pfd, xrayConfig) = establishTun(bundleJson)
                 tun = pfd
+                stopCore()
+                try {
+                    previousTun?.close()
+                } catch (_: Throwable) {
+                }
                 if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
                 updateNotification(connectionText(), activeCountry)
                 Log.i(TAG, "core restarted: ${xrayRunning()}")
@@ -817,7 +825,6 @@ class KartoshkaVpnService : VpnService() {
     @Synchronized
     private fun stopTunnelInternal(notifyProblem: Boolean) {
         if (destroying) return
-        destroying = true
         running = false
         startedAt = 0L
         activeAutoMode = false
@@ -841,7 +848,6 @@ class KartoshkaVpnService : VpnService() {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
         }
-        stopSelf()
         Log.i(TAG, "tunnel stopped")
     }
 
@@ -978,6 +984,7 @@ class KartoshkaVpnService : VpnService() {
     override fun onDestroy() {
         Log.i(TAG, "service onDestroy")
         stopTunnelInternal(notifyProblem = false)
+        destroying = true
         super.onDestroy()
     }
 

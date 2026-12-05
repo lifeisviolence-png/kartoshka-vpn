@@ -1,3 +1,16 @@
+## v0.10.2 — Android: устойчивый lifecycle VPN и IPv4-only TUN
+
+- Исправлена гонка stop/start: повторное подключение и переключение сервера
+  сериализуются, а обычная остановка не уничтожает сервис раньше следующего старта.
+- Android TUN переведён в безопасный IPv4-only режим для IPv4 proxy exits:
+  убраны IPv6 address, default route и DNS, которые могли вызывать ERR_CONNECTION_CLOSED.
+- Watchdog recovery сначала создаёт replacement TUN, затем останавливает старое
+  Xray-ядро и закрывает старый TUN, уменьшая окно незащищённого трафика.
+- Взяты и адаптированы production-паттерны из Yuyake и Varmlen без копирования
+  GPL-кода и без замены текущего Xray/libXray стека.
+- Acceptance на Android API 36: 14/14; локальные тесты: 103 passed,
+  10 skipped, 0 failed.
+
 ## v0.10.1 — Android: подключение и мобильная панель
 
 - Системное разрешение VPN обрабатывается через Activity Result API: отказ,

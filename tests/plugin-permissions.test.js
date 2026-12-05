@@ -71,3 +71,17 @@ test('каждый вызов plugin:vpn из JS объявлен в permissions
     );
   }
 });
+
+test('Android TUN does not advertise IPv6 by default on IPv4-only proxy exits', () => {
+  const source = read('plugins/android/src/main/java/com/plugin/vpn/KartoshkaVpnService.kt');
+  assert.doesNotMatch(source, /addRoute\("::",\s*0\)/);
+  assert.doesNotMatch(source, /addAddress\("fd00::2"/);
+  assert.match(source, /ERR_CONNECTION_CLOSED/);
+});
+
+test('Android core recovery establishes replacement TUN before stopping old core', () => {
+  const source = read('plugins/android/src/main/java/com/plugin/vpn/KartoshkaVpnService.kt');
+  const replacement = source.indexOf('val (pfd, xrayConfig) = establishTun(bundleJson)');
+  const stop = source.indexOf('stopCore()', replacement);
+  assert.ok(replacement >= 0 && stop > replacement, 'restart must establish replacement TUN first');
+});
