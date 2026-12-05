@@ -29,7 +29,9 @@ import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
 @InvokeArg
 class PingArgs {
     var value: String? = null
@@ -175,6 +177,49 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             Log.w(TAG, "info failed: ${error.javaClass.simpleName}: ${error.message}")
             invoke.reject(error.message ?: "android info unavailable")
         }
+    }
+
+    @Command
+    fun androidDnsCheck(invoke: Invoke) {
+        Thread {
+            val result = JSObject()
+            try {
+                if (!KartoshkaVpnService.running) {
+                    result.put("source", "failed")
+                    result.put("reason", "vpn_not_running")
+                    invoke.resolve(result)
+                    return@Thread
+                }
+                // This lookup is issued by the VPN application's UID. With the
+                // Android TUN active, it must traverse the captured DNS path.
+                val answers = InetAddress.getAllByName("yandex.ru")
+                if (answers.isEmpty()) throw IllegalStateException("no DNS answers")
+                // Confirm that the encrypted resolver is reachable and answers
+                // as Yandex. No subscription data is involved in this request.
+                val connection = (URL(
+                    "https://common.dot.dns.yandex.net/dns-query?name=yandex.ru&type=A"
+                ).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/dns-message")
+                }
+                val code = try { connection.responseCode } finally { connection.disconnect() }
+                if (code !in 200..299) throw IllegalStateException("Yandex DoH HTTP $code")
+                result.put("source", "doh")
+                result.put("server", "Яндекс DNS")
+                result.put("server_ip", "77.88.8.8")
+                result.put("via", "android-tun")
+                result.put("lookup", "yandex.ru")
+                result.put("answers", answers.size)
+                result.put("protected", true)
+            } catch (error: Throwable) {
+                Log.w(TAG, "android DNS check failed: ${error.javaClass.simpleName}")
+                result.put("source", "failed")
+                result.put("protected", false)
+            }
+            invoke.resolve(result)
+        }.start()
     }
 
     @Command

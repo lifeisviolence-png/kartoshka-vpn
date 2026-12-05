@@ -104,7 +104,7 @@ export const androidBridge = {
 
   async pinCertificate() { throw new Error(t('bridge.previewCertificate')); },
   async resolveHost() { return null; },
-  async dnsCheck() { return null; },
+  async dnsCheck() { return [await plugin('android_dns_check')]; },
   async pingNode() { return null; },
   async probeNodeLatency() { return null; },
   async lookupCountries() { return []; },

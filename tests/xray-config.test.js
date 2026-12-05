@@ -132,6 +132,16 @@ test('split и auto используют настоящие правила geosi
   const all = config(vless);
   assert.equal(all.routing, undefined); assert.deepEqual(all.outbounds.map(o => o.tag), ['proxy']);
 });
+test('Android split/auto не отправляют .ru и .рф через зарубежный proxy', () => {
+  const n = parseOne(vless);
+  for (const mode of ['split', 'auto']) {
+    const c = buildAndroidXrayConfig([n], n.id, mode);
+    const directRule = c.routing.rules.find((rule) => rule.outboundTag === 'direct' && rule.domain);
+    assert.ok(directRule?.domain.includes('domain:ru'));
+    assert.ok(directRule?.domain.includes('domain:xn--p1ai'));
+    assert.equal(c.outbounds[0].tag, 'proxy', 'остальные адреса используют proxy как default outbound');
+  }
+});
 test('правила из подписки заменяют встроенные и добавляют block', () => {
   const n = parseOne(vless);
   const profile = { rules: [

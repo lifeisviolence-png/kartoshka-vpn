@@ -11,4 +11,5 @@ permissions = [
   "allow-android-notification-permission",
   "allow-android-info",
   "allow-android-open-notification-settings",
+  "allow-android-dns-check",
 ]

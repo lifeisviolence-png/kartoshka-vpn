@@ -18,7 +18,7 @@ const U4 = '44444444-4444-4444-8444-444444444444';
 const link = (uuid, host = 'one.example', name = 'Node', type = 'tcp') => `vless://${uuid}@${host}:443?type=${type}#${name}`;
 const key = 'kartoshka.state.v2';
 const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
-  .replace(/^import .*;\s*$/gm, '') + `\n;globalThis.hooks = { state, prepareImport, applyImport, runImport, applyPendingImport, importSummary, ensurePin, selectServer, toggleConnection, toggleDisabled, pingProxy, pingOne, pingAll, refreshSubscription, deleteSubscription, homeMarkup, serversMarkup, settingsMarkup, logsMarkup, statusInfo, nodeIdentity, nodeSignature, commitData, render, setLanguage, mergeKey, enrichCountries, handleHealth, failoverCandidate, protectNodeAddress, setDnsProtection, setFastReconnect, dnsProtectionOn, fastReconnectOn, dockMarkup, refreshAndroidTunnel };`;
+  .replace(/^import .*;\s*$/gm, '') + `\n;globalThis.hooks = { state, prepareImport, applyImport, runImport, applyPendingImport, importSummary, ensurePin, selectServer, toggleConnection, toggleDisabled, pingProxy, pingOne, pingAll, refreshSubscription, deleteSubscription, homeMarkup, serversMarkup, settingsMarkup, logsMarkup, statusInfo, nodeIdentity, nodeSignature, commitData, render, setLanguage, mergeKey, enrichCountries, handleHealth, failoverCandidate, protectNodeAddress, setDnsProtection, setFastReconnect, dnsProtectionOn, fastReconnectOn, checkDns, dockMarkup, refreshAndroidTunnel };`;
 
 function storage(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -345,6 +345,26 @@ test('тумблеры DNS и TFO синхронизированы между г
     assert.ok(tfo.includes('checked'), 'TFO включён в обоих местах');
     assert.ok(/aria-label="[^"]+"/.test(dns) && /aria-label="[^"]+"/.test(tfo), 'есть aria-label');
   }
+});
+test('Android: панель DNS отображается, а disconnected check не подтверждает защиту', async () => {
+  const h = await setup({ native: true, android: true, overrides: {
+    async dnsCheck() { return [{ source: 'failed', protected: false }]; }
+  }});
+  assert.match(h.settingsMarkup(), /Проверка защиты DNS/);
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, false);
+  assert.doesNotMatch(h.settingsMarkup(), /Работает: ответил/);
+});
+test('Android: DNS success requires protected=true and DoH/cache source', async () => {
+  const h = await setup({ native: true, android: true, overrides: {
+    async dnsCheck() { return [{ source: 'doh', server: 'Яндекс DNS', server_ip: '77.88.8.8', via: 'android-tun', protected: false }]; }
+  }});
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, false);
+  h.bridge.dnsCheck = async () => [{ source: 'doh', server: 'Яндекс DNS', server_ip: '77.88.8.8', via: 'android-tun', protected: true }];
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, true);
+  assert.match(h.settingsMarkup(), /Работает: ответил Яндекс DNS/);
 });
 test('TFO при активном подключении не рвёт сессию и отключается после двух сбоев', async () => {
   const h = await setup({ native: true });

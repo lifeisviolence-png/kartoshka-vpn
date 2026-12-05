@@ -14,6 +14,7 @@ Default permissions for the plugin
 - `allow-android-notification-permission`
 - `allow-android-info`
 - `allow-android-open-notification-settings`
+- `allow-android-dns-check`
 
 ## Permission Table
 
@@ -98,6 +99,32 @@ Enables the android_disconnect command without any pre-configured scope.
 <td>
 
 Denies the android_disconnect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:allow-android-dns-check`
+
+</td>
+<td>
+
+Enables the android_dns_check command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`vpn:deny-android-dns-check`
+
+</td>
+<td>
+
+Denies the android_dns_check command without any pre-configured scope.
 
 </td>
 </tr>

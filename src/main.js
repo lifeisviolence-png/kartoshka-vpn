@@ -93,7 +93,8 @@ const state = {
   androidAppsLoading: false,
   androidAppsError: '',
   androidAppsQuery: '',
-  androidInfo: null
+  androidInfo: null,
+  dnsCheck: null
 };
 // Effective values: stored settings stay untouched until the user flips a switch,
 // so a migration never rewrites the old settings object.
@@ -731,6 +732,10 @@ function settingsMarkup() {
   const dnsResult = state.dnsCheck
     ? `${escapeHtml(t(state.dnsCheck.ok ? 'settings.dnsCheckOk' : 'settings.dnsCheckFail', { server: state.dnsCheck.server || '', ip: state.dnsCheck.ip || '' }))}${state.dnsCheck.ok ? ` · ${escapeHtml(t('settings.dnsCheckPath', { path: t(`settings.dnsVia.${state.dnsCheck.via || 'bootstrap-ip'}`, { ip: state.dnsCheck.ip || '' }) }))}` : ''}`
     : '';
+  const androidDnsPanel = ANDROID ? `<div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.dnsProtectionTitle'))}</span></div>
+      <div class="setting"><div><strong>${escapeHtml(t('home.dnsProtection'))}</strong><small>${escapeHtml(t('settings.dnsProtectionAndroidHint'))}</small></div><span class="mono">${escapeHtml(dnsProtectionOn() ? t('settings.dnsProtectionEnabled') : t('settings.dnsProtectionDisabled'))}</span></div>
+      <div class="setting dns-check-row"><button class="button small" id="dns-check" ${state.dnsCheck?.running ? 'disabled' : ''}>${escapeHtml(t('settings.checkDns'))}</button><span class="dns-result" role="status">${dnsResult}</span></div>
+    </div>` : '';
   return `<section class="page narrow">
     <div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.general'))}</span></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.language'))}</strong><small>${escapeHtml(t('settings.languageHint'))}</small></div><select id="language" aria-label="${escapeHtml(t('settings.language'))}"><option value="ru" ${state.language === 'ru' ? 'selected' : ''}>${escapeHtml(t('settings.languageRu'))}</option><option value="en" ${state.language === 'en' ? 'selected' : ''}>${escapeHtml(t('settings.languageEn'))}</option></select></div>
@@ -747,6 +752,7 @@ function settingsMarkup() {
       <div class="setting"><div><strong>${escapeHtml(t('settings.storage'))}</strong><small>${escapeHtml(t('settings.storageHint', { count: state.servers.length, subs: state.subscriptions.length }))}</small></div><button class="button small danger" data-action="clear-data">${icon('trash', 14)}${escapeHtml(t('settings.clearData'))}</button></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.version'))}</strong><small>${escapeHtml(t('settings.versionHint'))}</small></div><span class="mono">${escapeHtml(VERSION)}</span></div>
     </div>
+    ${androidDnsPanel}
     ${ANDROID ? androidSettingsMarkup() : ''}
     ${ANDROID ? '' : clientUpdateMarkup()}
     ${ANDROID ? '' : `<div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.automation'))}</span></div>
@@ -1786,7 +1792,7 @@ async function checkDns() {
   render();
   try {
     const results = await desktopBridge.dnsCheck(['example.com', 'cloudflare.com', 'yandex.ru']);
-    const hit = (results || []).find((item) => item?.source === 'doh' || item?.source === 'cache');
+    const hit = (results || []).find((item) => item?.protected === true && (item?.source === 'doh' || item?.source === 'cache'));
     state.dnsCheck = hit ? { ok: true, server: hit.server, ip: hit.server_ip || '', via: hit.via || 'bootstrap-ip' } : { ok: false };
   } catch { state.dnsCheck = { ok: false }; }
   render();
