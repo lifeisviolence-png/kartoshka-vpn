@@ -82,9 +82,17 @@ export const androidBridge = {
   async fetchSubscription(url, protectDns = false) {
     const directScheme = /^(vless|vmess|trojan|ss|hysteria2):\/\//i;
     if (directScheme.test(url)) return { body: url, userinfo: null };
-    const response = await fetch(url, { cache: 'no-store', headers: { Accept: 'text/plain, text/*, */*' } });
-    if (!response.ok) throw new Error(t('bridge.subscriptionHttp', { status: response.status }));
-    return { body: await response.text(), userinfo: response.headers.get('subscription-userinfo') };
+    const normalized = String(url || '').trim();
+    if (!/^https?:\/\//i.test(normalized)) throw new Error(t('bridge.subscriptionUrl'));
+    try {
+      return await invoke('fetch_subscription_android', { url: normalized });
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      const match = message.match(/^subscription\.http:(\d+)$/);
+      if (match) throw new Error(t('bridge.subscriptionHttp', { status: match[1] }));
+      if (message.startsWith('subscription.')) throw new Error(t('bridge.subscriptionNetwork'));
+      throw error;
+    }
   },
 
   async pinCertificate() { throw new Error(t('bridge.previewCertificate')); },

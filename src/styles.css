@@ -557,3 +557,66 @@ select:disabled { opacity: 0.5; }
 .android-app-name strong, .android-app-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .android-app-name small { opacity: 0.6; font-size: 0.75rem; }
 .android-app-row input { width: 20px; height: 20px; flex: 0 0 auto; }
+
+/* Android is a phone app, not a narrow desktop window. It gets its own shell,
+   spacing scale and navigation treatment instead of inheriting desktop chrome. */
+@media (max-width: 899px) {
+  html[data-platform="android"] { background: #10091a; }
+  html[data-platform="android"] body { background: #10091a; font-size: 15px; padding-top: env(safe-area-inset-top); }
+  html[data-platform="android"] .shell { display: block; height: 100%; }
+  html[data-platform="android"] .sidebar {
+    position: fixed; inset: auto 0 0; z-index: 20; height: 72px; padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+    display: block; background: rgba(28, 17, 45, .96); border: 0; border-top: 1px solid rgba(191, 126, 255, .18);
+    backdrop-filter: blur(18px);
+  }
+  html[data-platform="android"] .brand,
+  html[data-platform="android"] .sidebar-bottom { display: none; }
+  html[data-platform="android"] .nav { height: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  html[data-platform="android"] .nav-item { height: 58px; min-height: 44px; padding: 6px 4px; border: 0; border-radius: 14px; flex-direction: column; justify-content: center; gap: 3px; color: #a99dbb; font-size: 11px; }
+  html[data-platform="android"] .nav-item span { display: block; }
+  html[data-platform="android"] .nav-item.active { color: #d79cff; background: rgba(161, 77, 255, .16); }
+  html[data-platform="android"] .nav-item:nth-child(3), html[data-platform="android"] .nav-item:nth-child(5) { display: none; }
+  html[data-platform="android"] .main { height: 100%; min-height: 100%; overflow: auto; padding-bottom: 78px; }
+  html[data-platform="android"] .topbar { min-height: 74px; padding: 18px 20px 14px; border: 0; background: #10091a; }
+  html[data-platform="android"] .topbar h1 { font-size: 27px; letter-spacing: -.04em; }
+  html[data-platform="android"] .topbar-sub { display: none; }
+  html[data-platform="android"] .topbar-actions .icon-button { width: 44px; height: 44px; }
+  html[data-platform="android"] .home, html[data-platform="android"] .workspace, html[data-platform="android"] .page { padding: 8px 16px 24px; gap: 14px; }
+  html[data-platform="android"] .status-card, html[data-platform="android"] .panel, html[data-platform="android"] .server-group, html[data-platform="android"] .detail-card { border-color: rgba(194, 141, 255, .14); border-radius: 20px; background: #1d132b; box-shadow: 0 8px 28px rgba(0, 0, 0, .16); }
+  html[data-platform="android"] .status-card { padding: 20px 18px; gap: 16px; }
+  html[data-platform="android"] .status-head { min-height: 28px; }
+  html[data-platform="android"] .status-label { font-size: 15px; }
+  html[data-platform="android"] .status-detail { font-size: 13px; line-height: 1.5; }
+  html[data-platform="android"] .status-metrics, html[data-platform="android"] .home-side { display: none; }
+  html[data-platform="android"] .connect-button { min-height: 56px; border-radius: 18px; font-size: 16px; box-shadow: 0 8px 18px rgba(124, 92, 255, .24); }
+  html[data-platform="android"] .workspace { display: block; }
+  html[data-platform="android"] .detail-column { margin-top: 12px; }
+  html[data-platform="android"] .section-head { align-items: center; }
+  html[data-platform="android"] .section-head h2, html[data-platform="android"] .section-title h2 { font-size: 22px; }
+  html[data-platform="android"] .section-head .button { min-height: 44px; border-radius: 14px; padding: 0 14px; }
+  html[data-platform="android"] .toolbar { flex-wrap: wrap; }
+  html[data-platform="android"] .search { order: -1; flex-basis: 100%; height: 48px; border-radius: 15px; padding: 0 14px; }
+  html[data-platform="android"] .search input { font-size: 15px; }
+  html[data-platform="android"] .select-wrap, html[data-platform="android"] .toolbar > .button { min-height: 44px; }
+  html[data-platform="android"] .server-row { min-height: 68px; grid-template-columns: 28px minmax(0, 1fr) auto 16px; gap: 10px; padding: 8px 14px; }
+  html[data-platform="android"] .server-row .protocol-badge { display: none; }
+  html[data-platform="android"] .server-ping { font-size: 13px; }
+  html[data-platform="android"] .server-title { font-size: 15px; }
+  html[data-platform="android"] .server-sub { font-size: 12px; }
+  html[data-platform="android"] .group-head { height: 48px; padding: 0 14px; font-size: 14px; }
+  html[data-platform="android"] .sub-card { padding: 12px; border-radius: 15px; }
+  html[data-platform="android"] .sub-actions .button { display: none; }
+  html[data-platform="android"] .modal-backdrop { align-items: flex-end; padding: 0; }
+  html[data-platform="android"] .modal { width: 100%; max-height: 92vh; padding: 20px 18px max(20px, env(safe-area-inset-bottom)); border-radius: 24px 24px 0 0; border-bottom: 0; }
+  html[data-platform="android"] .modal-head h2 { font-size: 24px; }
+  html[data-platform="android"] .modal textarea { min-height: 170px; padding: 14px; border-radius: 15px; font-size: 14px; }
+  html[data-platform="android"] .modal-actions { display: grid; grid-template-columns: 1fr 1.4fr; }
+  html[data-platform="android"] .modal-actions .button { min-height: 50px; border-radius: 14px; }
+  html[data-platform="android"] .footer-note { display: none; }
+  html[data-platform="android"] .mobile-dock { margin: 8px -16px 0; padding-left: 16px; padding-right: 16px; }
+  html[data-platform="android"] .mobile-dock { bottom: calc(72px + env(safe-area-inset-bottom)); border: 1px solid rgba(194, 141, 255, .16); border-radius: 18px; background: #241735; }
+  html[data-platform="android"] .notice { margin: 8px 16px 0; border-radius: 14px; }
+  html[data-platform="android"] .setting { min-height: 58px; padding: 13px 0; }
+  html[data-platform="android"] .setting strong { font-size: 14px; }
+  html[data-platform="android"] .setting small { line-height: 1.45; }
+}
