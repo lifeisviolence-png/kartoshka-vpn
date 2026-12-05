@@ -1570,10 +1570,73 @@ async fn resolve_host(name: String) -> Result<doh::Resolution, String> {
 }
 
 #[tauri::command]
-async fn dns_check(names: Vec<String>) -> Result<Vec<doh::Resolution>, String> {
+async fn dns_check(names: Vec<String>, state: State<'_, ProxyState>) -> Result<Vec<doh::Resolution>, String> {
+    let proxy_running = state.0.lock().map_err(|_| "Состояние proxy заблокировано".to_string())?.child.is_some();
+    let client = if proxy_running {
+        Some(reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .proxy(reqwest::Proxy::all(format!("http://{LOCAL_PROXY}")) .map_err(|e| e.to_string())?)
+            .build()
+            .map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let mut out = Vec::new();
     for name in names.into_iter().take(3) {
-        out.push(doh::resolve(&name).await);
+        let mut result = doh::resolve(&name).await;
+        let Some(client) = client.as_ref() else {
+            result.via = "proxy-not-running".into();
+            result.protected = false;
+            out.push(result);
+            continue;
+        };
+        // Use the same wire-format request as the resolver, but send it through
+        // Xray's HTTP inbound. This proves both the proxy path and the actual
+        // DoH response; a browser-style GET can be rejected by some DoH servers.
+        let body = match doh::build_query(&name) {
+            Some(body) => body,
+            None => {
+                result.ip = None;
+                result.source = "failed".into();
+                result.via = "proxy".into();
+                out.push(result);
+                continue;
+            }
+        };
+        let probe_ok = match client
+            .post("https://common.dot.dns.yandex.net/dns-query")
+            .header("content-type", "application/dns-message")
+            .header("accept", "application/dns-message")
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                match response.bytes().await {
+                    Ok(bytes) => {
+                        let (ips, _) = doh::parse_answer(&bytes);
+                        if let Some(ip) = ips.first() {
+                            result.ip = Some(ip.to_string());
+                            result.source = "doh".into();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Err(_) => false,
+                }
+            }
+            _ => false,
+        };
+        result.protected = probe_ok
+            && result.ip.is_some()
+            && matches!(result.source.as_str(), "doh" | "cache");
+        if result.protected {
+            result.server = Some("yandex".into());
+            result.server_ip = Some("77.88.8.8".into());
+            result.via = "proxy".into();
+        }
+        out.push(result);
     }
     Ok(out)
 }
@@ -1581,7 +1644,17 @@ async fn dns_check(names: Vec<String>) -> Result<Vec<doh::Resolution>, String> {
 #[tauri::command]
 async fn test_latency(host: String, port: u16) -> Result<Option<u32>, String> {
     let started = Instant::now();
-    match timeout(Duration::from_secs(5), TcpStream::connect((host.as_str(), port))).await { Ok(Ok(_)) => Ok(Some(started.elapsed().as_millis().min(u32::MAX as u128) as u32)), _ => Ok(None) }
+    let target = match host.trim().parse::<std::net::IpAddr>() {
+        Ok(ip) => std::net::SocketAddr::new(ip, port),
+        Err(_) => match doh::resolve_for_client(host.trim(), port).await {
+            Some(address) => address,
+            None => return Ok(None),
+        },
+    };
+    match timeout(Duration::from_secs(5), TcpStream::connect(target)).await {
+        Ok(Ok(_)) => Ok(Some(started.elapsed().as_millis().min(u32::MAX as u128) as u32)),
+        _ => Ok(None),
+    }
 }
 
 // Xray 26 removed allowInsecure: a node that relied on it stays usable only if
@@ -1896,9 +1969,63 @@ async fn probe_node_latency(app: AppHandle, config_json: String) -> Result<u32, 
     result
 }
 
+#[cfg(target_os = "macos")]
+fn mac_proxy_roundtrip(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Err("Для round-trip нужен свободный путь snapshot".into());
+    }
+    let before = macos_proxy::capture()?;
+    let binary = xray_path()?;
+    let assets = binary.parent().ok_or("Нет папки Xray")?.join("../Resources/xray-assets");
+    // Local integration fixture only: this is NOT a remote VPN traffic test.
+    let config = serde_json::json!({
+        "log": { "loglevel": "none" },
+        "inbounds": [
+            { "listen": "127.0.0.1", "port": 2080, "protocol": "http" },
+            { "listen": "127.0.0.1", "port": 2081, "protocol": "socks", "settings": { "auth": "noauth", "udp": false } }
+        ],
+        "outbounds": [{ "protocol": "freedom" }]
+    }).to_string();
+    for fail_after in [Some(2), Some(20), None, None] {
+        let mut runtime = ProxyRuntime { child: None, watchdog: None, snapshot_path: None,
+            ports: Vec::new(), generation: 0, config: None };
+        let started = start_runtime(&mut runtime, &binary, &assets, path, &config, fail_after);
+        let cleanup = stop_checked(&mut runtime, path);
+        cleanup?;
+        match (fail_after, started) {
+            (Some(_), Err(error)) if error.contains("Тестовая ошибка записи proxy") => {},
+            (None, Ok(_)) => {},
+            (_, Err(error)) => return Err(error),
+            (_, Ok(_)) => return Err("Тестовая ошибка записи не сработала".into()),
+        }
+        if macos_proxy::capture()? != before || path.exists() {
+            return Err("Round-trip не вернул исходные настройки или оставил snapshot".into());
+        }
+        println!("macOS proxy round-trip OK; fail_after={fail_after:?}; baseline restored; snapshot removed");
+    }
+    Ok(())
+}
+
 fn main() {
     // The watchdog is the same installed executable, dispatched before Tauri or GUI init.
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(target_os = "macos")]
+    if args.get(1).map(|s| s == "--mac-proxy-recover" || s == "--mac-proxy-roundtrip").unwrap_or(false) {
+        let result = (|| -> Result<(), String> {
+            if args.len() != 3 { return Err("Нужен путь к snapshot".into()); }
+            let _instance = macos_proxy::one_instance()?;
+            let path = Path::new(&args[2]);
+            if args[1] == "--mac-proxy-recover" {
+                restore_snapshot(path)?;
+                println!("macOS snapshot recovery OK; snapshot removed after verified restoration");
+                Ok(())
+            } else {
+                mac_proxy_roundtrip(path)
+            }
+        })();
+        if let Err(error) = &result { eprintln!("macOS proxy check failed: {error}"); }
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     #[cfg(target_os = "macos")]
     if args.get(1).map(|s| s == "--mac-self-test").unwrap_or(false) {
         match macos_proxy::capture() {
