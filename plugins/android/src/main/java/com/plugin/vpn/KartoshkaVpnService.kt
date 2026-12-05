@@ -12,22 +12,24 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
 
 /**
  * Production Android tunnel service.
@@ -35,9 +37,10 @@ import java.net.Socket
  * The service receives a complete Xray JSON configuration from the UI, creates
  * a TUN interface, passes its fd through `env.xray.tun.fd` and runs the
  * official libXray 26.10.31 in this process. Besides the TUN it opens one
- * loopback-only SOCKS inbound with a random port and random credentials; the
- * liveness probe uses it because Android does not let the VPN owner bind a
- * socket to its own VPN network (EPERM when the app is excluded by UID).
+ * HTTP inbound on a Unix-domain socket in the app-private directory. The
+ * socket is created with mode 0600; the liveness probe uses it because Android
+ * does not let the VPN owner bind a socket to its own VPN network (EPERM when
+ * the app is excluded by UID). No TCP port is opened by the application.
  *
  * The last bundle is encrypted with Android Keystore so a null-intent start
  * (always-on VPN, tile) can reconnect without the WebView. No wake lock is
@@ -62,6 +65,8 @@ class KartoshkaVpnService : VpnService() {
         const val NOTIFICATION_ID = 7301
         const val PROBLEM_NOTIFICATION_ID = 7302
         const val PERMISSION_REQUEST_CODE = 7303
+        private const val PREFS_NAME = "kpv_service"
+        private const val PREF_ALWAYS_ON = "always_on_desired"
 
         @Volatile
         var running: Boolean = false
@@ -69,6 +74,10 @@ class KartoshkaVpnService : VpnService() {
 
         @Volatile
         var lastError: String? = null
+            private set
+
+        @Volatile
+        var latencyMs: Long? = null
             private set
 
         @Volatile
@@ -93,6 +102,7 @@ class KartoshkaVpnService : VpnService() {
 
         fun clearError() {
             lastError = null
+            latencyMs = null
         }
 
         fun setError(message: String?) {
@@ -117,6 +127,7 @@ class KartoshkaVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var coreStarted = false
     private var destroying = false
+    @Volatile private var stopRequested = false
     // Written by the restart thread and read by the main-thread health
     // runnable. Without @Volatile the main thread may keep seeing a stale
     // "restarting" value and defer health checks for minutes.
@@ -124,21 +135,35 @@ class KartoshkaVpnService : VpnService() {
     @Volatile private var restartAttempts = 0
     private var lastBundleJson: String? = null
     private var underlyingNetwork: Network? = null
+    private val activeUnderlyingNetworks =
+        java.util.Collections.synchronizedSet(mutableSetOf<Network>())
     private var connectivity: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkMonitorCallback: ConnectivityManager.NetworkCallback? = null
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var healthFailures = 0
     @Volatile private var healthChecking = false
     // Set after a core restart so the first successful probe is reported as a
     // recovery even though the failure counter was reset for the new core.
     @Volatile private var healthRecoveryPending = false
-    @Volatile private var healthPort = 0
-    @Volatile private var healthUser = ""
-    @Volatile private var healthPass = ""
+    @Volatile private var healthSocketPath = ""
+    private var healthSocketFile: File? = null
+    // A network change starts a short burst of probes. Two consecutive
+    // failures restart the core; the normal 30-second loop keeps the previous
+    // three-failure budget.
+    @Volatile private var fastCheckMode = false
+    @Volatile private var fastChecksRemaining = 0
+    @Volatile private var healthProbeIndex = 0
+    private val healthRandom = java.util.Random()
+    // VpnService.isAlwaysOn() only reports true after the VPN is established
+    // (VpnManager needs the owner UID). Persist the last confirmed value so a
+    // null-intent restart can decide before establishing a new tunnel.
+    @Volatile private var alwaysOnDesired = false
 
     private val watchdog = object : Runnable {
         override fun run() {
             if (!running) return
+            refreshAlwaysOnState()
             if (!xrayRunning()) restartCore("watchdog")
             handler.postDelayed(this, 15_000)
         }
@@ -148,11 +173,11 @@ class KartoshkaVpnService : VpnService() {
      * Liveness probe through the running core. The VPN owner is deliberately
      * excluded from TUN by UID so the core's own sockets cannot loop back into
      * its own interface. Android then rejects Network.bindSocket() to the VPN
-     * network for this UID (EPERM), so the probe uses the loopback SOCKS
-     * inbound created in startCore(): it exercises the same outbound, proxy
-     * and upstream DNS path without routing the app's private traffic through
-     * the VPN server. TUN interception itself is covered by the probe APK in
-     * CI (see docs/android-verification.md).
+     * network for this UID (EPERM), so the probe uses the private Unix-domain
+     * HTTP inbound created in startCore(): it exercises the same outbound and
+     * proxy path without opening a TCP listener and without routing the app's
+     * private traffic through the VPN server. TUN interception itself is
+     * covered by the probe APK in CI (see docs/android-verification.md).
      */
     private val healthCheck: Runnable = object : Runnable {
         override fun run() {
@@ -162,63 +187,118 @@ class KartoshkaVpnService : VpnService() {
             }
             if (restarting || healthChecking) {
                 Log.i(TAG, "health check deferred restarting=$restarting checking=$healthChecking")
-                handler.postDelayed(this, 5_000)
+                handler.postDelayed(this, 2_000)
                 return
             }
             healthChecking = true
             Thread({
-                if (connectivity?.activeNetwork == null) {
+                if (activeUnderlyingNetworks.isEmpty()) {
                     // Airplane mode is not a core failure: wait for the
                     // network callback instead of burning the restart budget.
                     Log.w(TAG, "health check skipped: no active network")
                     handler.post {
                         healthChecking = false
-                        handler.removeCallbacks(healthCheck)
-                        handler.postDelayed(healthCheck, 5_000)
+                        if (!running) return@post
+                        scheduleHealth(if (fastCheckMode) 3_000L else 5_000L)
                     }
                     return@Thread
                 }
-                val ok = probeCoreDns()
+                val ok = probeCoreHttp()
                 handler.post {
                     healthChecking = false
                     if (!running) return@post
-                    if (ok) {
-                        if (healthFailures > 0 || healthRecoveryPending) {
-                            Log.i(TAG, "health probe recovered")
-                        }
-                        healthRecoveryPending = false
-                        healthFailures = 0
-                    } else {
-                        healthFailures += 1
-                        Log.w(TAG, "health probe failed ($healthFailures/3)")
-                        if (healthFailures >= 3) {
-                            healthFailures = 0
-                            Log.w(TAG, "health probe failed three times; restarting core")
-                            restartCore("health")
-                        }
-                    }
-                    handler.removeCallbacks(healthCheck)
-                    handler.postDelayed(healthCheck, if (ok) 30_000 else 5_000)
+                    handleHealthResult(ok)
                 }
             }, "kpv-health").start()
         }
     }
 
+    private fun handleHealthResult(ok: Boolean) {
+        if (restarting) {
+            Log.i(TAG, "health result ignored while core is restarting")
+            return
+        }
+        val fast = fastCheckMode
+        if (ok) {
+            if (healthFailures > 0 || healthRecoveryPending) {
+                Log.i(TAG, "health probe recovered")
+            }
+            healthRecoveryPending = false
+            healthFailures = 0
+            if (fast) {
+                fastCheckMode = false
+                fastChecksRemaining = 0
+                Log.i(TAG, "fast health checks recovered")
+            }
+            scheduleHealth(nextIdleDelay())
+            return
+        }
+
+        healthFailures += 1
+        val limit = if (fast) 2 else 3
+        Log.w(TAG, "health probe failed ($healthFailures/$limit fast=$fast)")
+        if (fast) {
+            fastChecksRemaining = maxOf(0, fastChecksRemaining - 1)
+            if (healthFailures >= 2) {
+                healthFailures = 0
+                fastCheckMode = false
+                fastChecksRemaining = 0
+                Log.w(TAG, "fast health failed twice; restarting core")
+                restartCore("network")
+                return
+            }
+            if (fastChecksRemaining <= 0) {
+                fastCheckMode = false
+                Log.i(TAG, "fast health checks exhausted; returning to idle")
+                scheduleHealth(nextIdleDelay())
+            } else {
+                scheduleHealth(3_000)
+            }
+            return
+        }
+
+        if (healthFailures >= 3) {
+            healthFailures = 0
+            Log.w(TAG, "health probe failed three times; restarting core")
+            restartCore("health")
+            return
+        }
+        scheduleHealth(5_000)
+    }
+
+    private fun scheduleHealth(delayMs: Long) {
+        handler.removeCallbacks(healthCheck)
+        handler.postDelayed(healthCheck, delayMs)
+        Log.i(TAG, "health check scheduled in ${delayMs}ms")
+    }
+
+    private fun nextIdleDelay(): Long {
+        // 30 s with a small ±3 s jitter so many clients do not probe in lockstep.
+        return (30_000 + healthRandom.nextInt(6_001) - 3_000).toLong()
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
+        alwaysOnDesired = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(PREF_ALWAYS_ON, false)
         configAvailable = SecureConfigStore(this).hasConfig()
         Log.i(TAG, "service onCreate")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "service onStartCommand action=${intent?.action ?: "null"}")
+        Log.i(TAG, "service onStartCommand action=${intent?.action ?: "null"} alwaysOn=$alwaysOnDesired")
         if (destroying) {
             stopSelf()
             return START_NOT_STICKY
         }
         when (intent?.action) {
             ACTION_START -> {
+                if (running) {
+                    Log.i(TAG, "start ignored: tunnel already running")
+                    return START_STICKY
+                }
+                stopRequested = false
                 startForegroundNotification("Подключение…", null)
                 val config = intent.getStringExtra(EXTRA_CONFIG)
                 if (config.isNullOrBlank()) {
@@ -229,19 +309,100 @@ class KartoshkaVpnService : VpnService() {
                     Thread({ startTunnel(bundle) }, "kpv-start").start()
                 }
             }
-            ACTION_STOP -> stopTunnel()
+            ACTION_STOP -> {
+                stopRequested = true
+                // startTunnel holds a lock during the bounded network probe.
+                // Never wait for that lock on the Android main thread.
+                Thread({ stopTunnel() }, "kpv-stop").start()
+            }
+            "android.net.VpnService" -> {
+                // AOSP Vpn.startAlwaysOnVpn() starts the service with this
+                // explicit action after boot, user unlock or package replace.
+                // Trust the system action even if the persisted flag is stale:
+                // the user may have enabled always-on after the last refresh
+                // and rebooted immediately. Persist it before starting so a
+                // later process kill also takes the always-on path.
+                alwaysOnDesired = true
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_ALWAYS_ON, true)
+                    .commit()
+                if (running) {
+                    Log.i(TAG, "system always-on start ignored: tunnel already running")
+                    return START_STICKY
+                }
+                startForegroundNotification("Подключение…", null)
+                startFromSaved()
+            }
             else -> {
-                // Always-on VPN starts the service with a null intent. This is
+                if (!alwaysOnDesired) {
+                    // A sticky restart after the user disabled always-on must
+                    // not silently reconnect the tunnel. Only the explicit
+                    // Android always-on setting may start us with a null intent.
+                    Log.i(TAG, "null-intent start ignored: always-on is off")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (running) {
+                    Log.i(TAG, "null-intent start ignored: tunnel already running")
+                    return START_STICKY
+                }
+                // Always-on VPN starts the service either with a null intent
+                // (sticky restart) or with the system action
+                // android.net.VpnService (AOSP Vpn.startAlwaysOnVpn). This is
                 // not an automatic start from the UI: the user enabled it in
                 // Android settings, and it reconnects only to the last bundle.
                 startForegroundNotification("Подключение…", null)
                 startFromSaved()
             }
         }
-        // Do not let the system silently reconnect after a process kill: the
-        // user must either enable Android's always-on VPN (null intent) or tap
-        // Connect. This keeps the "explicit action" rule honest.
-        return START_NOT_STICKY
+        // Always ask for a sticky restart: the null-intent path above is the
+        // guard that refuses to reconnect when always-on is off. Returning
+        // NOT_STICKY here would make a later always-on setting ineffective
+        // until the next manual start. A normal manual connection therefore
+        // may be recreated once after a kill, but it immediately stops without
+        // establishing a tunnel because alwaysOnDesired is false. Force-stop
+        // still disables restarts, as Android requires.
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        Log.i(TAG, "onBind action=${intent?.action ?: "null"}")
+        // The system binds a VpnService with android.net.VpnService. On some
+        // Android versions a process kill is followed by a rebind without a
+        // new onStartCommand; starting from here keeps always-on recovery
+        // independent of that ordering. The synchronized startTunnel() guard
+        // makes a simultaneous null-intent start harmless.
+        if (intent?.action == VpnService.SERVICE_INTERFACE &&
+            alwaysOnDesired && !running && !destroying
+        ) {
+            Log.i(TAG, "onBind starting always-on tunnel")
+            startForegroundNotification("Подключение…", null)
+            startFromSaved()
+        }
+        return super.onBind(intent)
+    }
+
+    private fun refreshAlwaysOnState() {
+        val actual = try {
+            // Public API; Settings.Secure.ALWAYS_ON_VPN_APP is @hide and throws
+            // SecurityException for third-party apps on Android 12+. The call
+            // is meaningful only after establish(), when VpnManager knows the
+            // owner UID, so startTunnel() and the watchdog call it here.
+            isAlwaysOn()
+        } catch (error: Throwable) {
+            Log.w(TAG, "always-on state read failed: ${error.javaClass.simpleName}")
+            alwaysOnDesired
+        }
+        if (actual != alwaysOnDesired) {
+            Log.i(TAG, "always-on state changed to $actual")
+        }
+        Log.i(TAG, "always-on confirmed=$actual")
+        alwaysOnDesired = actual
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, actual)
+            .apply()
     }
 
     private fun startFromSaved() {
@@ -288,12 +449,19 @@ class KartoshkaVpnService : VpnService() {
             tun = pfd
 
             if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
+            // Starting Xray is not proof that the chosen server accepts traffic.
+            // Probe through its private HTTP inbound and the same proxy outbound
+            // before exposing running=true to the UI.
+            if (!probeCoreHttp()) error("Сервер не подтвердил передачу данных через VPN. Проверьте сервер, подписку или сеть.")
+            if (stopRequested) error("Подключение отменено")
             running = true
             startedAt = System.currentTimeMillis()
             restartAttempts = 0
             SecureConfigStore(this).save(bundleJson)
             configAvailable = SecureConfigStore(this).hasConfig()
             registerNetworkCallback()
+            // VpnManager can report the always-on owner only after establish().
+            refreshAlwaysOnState()
             startWatchdog()
             startHealthChecks()
             updateNotification(connectionText(), activeCountry)
@@ -329,11 +497,14 @@ class KartoshkaVpnService : VpnService() {
             .setMtu(mtu)
             .addAddress("10.8.0.2", 32)
             .addRoute("0.0.0.0", 0)
-            .addAddress("fd00::2", 128)
-            .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
-            .addDnsServer("2606:4700:4700::1111")
             .setBlocking(true)
+
+        // Keep the Android TUN IPv4-only by default. Many proxy exits are
+        // IPv4-only; advertising an IPv6 default route makes Android prefer
+        // AAAA connections, which surface as ERR_CONNECTION_CLOSED instead
+        // of falling back quickly to IPv4. This does not disable IPv6 on the
+        // physical network; it only avoids black-holing IPv6 in the TUN.
 
         applySplitTunnelling(builder, bundle)
         if (bundle.optBoolean("localNetwork", false)) addLocalNetworkExclusions(builder)
@@ -421,21 +592,22 @@ class KartoshkaVpnService : VpnService() {
     }
 
     /**
-     * Adds a loopback-only SOCKS inbound for the liveness probe. Port and
-     * credentials are random per core start and never logged. The inbound is
-     * reachable only from this app: 127.0.0.1 is not routed through TUN even
-     * when the app is excluded from the VPN.
+     * Adds an HTTP inbound on a Unix-domain socket for the liveness probe.
+     * The socket lives in the app-private files directory and Xray creates it
+     * with mode 0600; no TCP port is allocated. The path is not a secret and
+     * may be logged, but it is not reachable from another application.
      */
     private fun prepareHealthInbound(xrayConfig: JSONObject) {
-        healthPort = try {
-            ServerSocket(0, 0, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val socketFile = File(filesDir, "health.sock")
+        try {
+            if (socketFile.exists() && !socketFile.delete()) {
+                Log.w(TAG, "stale health socket could not be removed")
+            }
         } catch (error: Throwable) {
-            Log.w(TAG, "health inbound port allocation failed: ${error.javaClass.simpleName}")
-            0
+            Log.w(TAG, "stale health socket cleanup failed: ${error.javaClass.simpleName}")
         }
-        if (healthPort == 0) return
-        healthUser = "kpv-" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)
-        healthPass = java.util.UUID.randomUUID().toString().replace("-", "").take(20)
+        healthSocketFile = socketFile
+        healthSocketPath = socketFile.absolutePath
 
         val inbounds = xrayConfig.optJSONArray("inbounds") ?: JSONArray()
         val filtered = JSONArray()
@@ -446,26 +618,16 @@ class KartoshkaVpnService : VpnService() {
         filtered.put(
             JSONObject()
                 .put("tag", "health-in")
-                .put("protocol", "socks")
-                .put("listen", "127.0.0.1")
-                .put("port", healthPort)
-                .put(
-                    "settings",
-                    JSONObject()
-                        .put("auth", "password")
-                        .put(
-                            "accounts",
-                            JSONArray().put(
-                                JSONObject().put("user", healthUser).put("pass", healthPass)
-                            )
-                        )
-                        .put("udp", false)
-                )
+                .put("protocol", "http")
+                .put("listen", "${socketFile.absolutePath},0600")
+                .put("port", 0)
+                .put("settings", JSONObject())
         )
         xrayConfig.put("inbounds", filtered)
 
         // Pin the probe to the proxy/balancer even if a subscription rule
-        // matches 1.1.1.1:53. The rule is first so it wins over user rules.
+        // matches the connectivity-check hosts. The rule is first so it wins
+        // over user rules.
         val routing = xrayConfig.optJSONObject("routing") ?: JSONObject()
         val rules = routing.optJSONArray("rules") ?: JSONArray()
         val balancers = routing.optJSONArray("balancers")
@@ -481,7 +643,17 @@ class KartoshkaVpnService : VpnService() {
         for (index in 0 until rules.length()) reordered.put(rules.opt(index))
         routing.put("rules", reordered)
         xrayConfig.put("routing", routing)
-        Log.i(TAG, "health inbound ready on 127.0.0.1:$healthPort target=${healthRule.optString(if (balanced) "balancerTag" else "outboundTag")}")
+        Log.i(TAG, "health inbound ready on unix:${socketFile.name} target=${healthRule.optString(if (balanced) "balancerTag" else "outboundTag")}")
+    }
+
+    private fun cleanupHealthSocket() {
+        try {
+            healthSocketFile?.delete()
+        } catch (error: Throwable) {
+            Log.w(TAG, "health socket cleanup failed: ${error.javaClass.simpleName}")
+        }
+        healthSocketFile = null
+        healthSocketPath = ""
     }
 
     @Synchronized
@@ -498,6 +670,7 @@ class KartoshkaVpnService : VpnService() {
             Log.w(TAG, "stopXray failed: ${error.javaClass.simpleName}")
         }
         coreStarted = false
+        cleanupHealthSocket()
     }
 
     private fun restartCore(reason: String) {
@@ -513,23 +686,28 @@ class KartoshkaVpnService : VpnService() {
                 }
                 restartAttempts += 1
                 Log.i(TAG, "restarting core ($reason), attempt $restartAttempts")
-                stopCore()
                 val bundleJson = lastBundleJson ?: error("configuration is gone")
-                try {
-                    tun?.close()
-                } catch (_: Throwable) {
-                }
+                // Establish the replacement interface first. Android then
+                // keeps the VPN route installed while the old core is torn
+                // down and the new one starts, avoiding a direct-traffic
+                // window during recovery.
+                val previousTun = tun
                 val (pfd, xrayConfig) = establishTun(bundleJson)
                 tun = pfd
+                stopCore()
+                try {
+                    previousTun?.close()
+                } catch (_: Throwable) {
+                }
                 if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
                 updateNotification(connectionText(), activeCountry)
                 Log.i(TAG, "core restarted: ${xrayRunning()}")
                 healthRecoveryPending = true
-                // startCore() prepared a new random health port; the previous
+                // startCore() prepared a new health Unix socket; the previous
                 // health runnable was removed by stopCore(). Resume probing the
-                // new listener, otherwise a single restart disables health
-                // checks for the rest of the session.
-                startHealthChecks()
+                // new socket, otherwise a single restart disables health checks
+                // for the rest of the session.
+                startHealthChecks(fast = reason == "network")
                 // Three attempts are a budget for one failure episode, not for
                 // the whole lifetime of the service. After a minute of a
                 // healthy core the next failure starts with a fresh budget.
@@ -550,6 +728,16 @@ class KartoshkaVpnService : VpnService() {
         handler.postDelayed(watchdog, 15_000)
     }
 
+    private fun startFastHealthChecks(reason: String) {
+        if (!running || restarting) return
+        fastCheckMode = true
+        fastChecksRemaining = 6
+        healthFailures = 0
+        Log.i(TAG, "fast health checks started reason=$reason")
+        handler.removeCallbacks(healthCheck)
+        handler.postDelayed(healthCheck, 1_000)
+    }
+
     private fun registerNetworkCallback() {
         try {
             val manager = getSystemService(ConnectivityManager::class.java)
@@ -558,31 +746,63 @@ class KartoshkaVpnService : VpnService() {
             manager.activeNetwork?.let { setUnderlyingNetworks(arrayOf(it)) }
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    activeUnderlyingNetworks.add(network)
                     val previous = underlyingNetwork
                     underlyingNetwork = network
                     setUnderlyingNetworks(arrayOf(network))
-                    if (previous != null && previous != network && running) {
-                        // Keep the existing TUN and core. Android routes new
-                        // outbound sockets through the updated underlying
-                        // network; tearing down the core here would close the
-                        // libXray-owned TUN fd and leave the interface gone.
-                        Log.i(TAG, "underlying network changed; core kept running")
-                        healthFailures = 0
-                        handler.removeCallbacks(healthCheck)
-                        handler.postDelayed(healthCheck, 2_000)
+                    if (running && previous != network) {
+                        // Keep the existing TUN and core for the first probe:
+                        // Android routes new outbound sockets through the
+                        // updated underlying network. If two quick probes fail,
+                        // restartCore() recreates the TUN and the core.
+                        Log.i(TAG, "underlying network available; core kept for now")
+                        startFastHealthChecks("onAvailable")
                     }
                 }
 
                 override fun onLost(network: Network) {
+                    activeUnderlyingNetworks.remove(network)
                     if (underlyingNetwork == network) {
-                        underlyingNetwork = null
-                        setUnderlyingNetworks(null)
-                        Log.i(TAG, "underlying network lost")
+                        underlyingNetwork = activeUnderlyingNetworks.firstOrNull()
+                        setUnderlyingNetworks(underlyingNetwork?.let { arrayOf(it) })
+                        Log.i(TAG, "underlying network lost; starting fast checks")
+                        if (running) startFastHealthChecks("onLost")
                     }
                 }
             }
             manager.registerDefaultNetworkCallback(callback)
             networkCallback = callback
+
+            // The default callback follows the app's default network. Once the
+            // VPN is established, that default can be the VPN itself, so an
+            // underlying Wi-Fi/Ethernet change may not produce onAvailable or
+            // onLost. Monitor non-VPN networks explicitly to start the fast
+            // series on every real underlying change.
+            val monitor = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    activeUnderlyingNetworks.add(network)
+                    underlyingNetwork = network
+                    Log.i(TAG, "underlying network available (monitor)")
+                    if (running) startFastHealthChecks("underlying-available")
+                }
+
+                override fun onLost(network: Network) {
+                    activeUnderlyingNetworks.remove(network)
+                    if (underlyingNetwork == network) {
+                        underlyingNetwork = activeUnderlyingNetworks.firstOrNull()
+                    }
+                    Log.i(TAG, "underlying network lost (monitor)")
+                    if (running) startFastHealthChecks("underlying-lost")
+                }
+            }
+            manager.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build(),
+                monitor
+            )
+            networkMonitorCallback = monitor
         } catch (error: Throwable) {
             Log.w(TAG, "network callback failed: ${error.javaClass.simpleName}")
         }
@@ -593,19 +813,27 @@ class KartoshkaVpnService : VpnService() {
             networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
         } catch (_: Throwable) {
         }
+        try {
+            networkMonitorCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        } catch (_: Throwable) {
+        }
         networkCallback = null
+        networkMonitorCallback = null
+        activeUnderlyingNetworks.clear()
     }
 
     @Synchronized
     private fun stopTunnelInternal(notifyProblem: Boolean) {
         if (destroying) return
-        destroying = true
         running = false
         startedAt = 0L
         activeAutoMode = false
         activeCountry = null
         activeNodeLabel = null
         healthFailures = 0
+        healthChecking = false
+        fastCheckMode = false
+        fastChecksRemaining = 0
         handler.removeCallbacks(watchdog)
         handler.removeCallbacks(healthCheck)
         unregisterNetworkCallback()
@@ -620,12 +848,16 @@ class KartoshkaVpnService : VpnService() {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
         }
-        stopSelf()
         Log.i(TAG, "tunnel stopped")
     }
 
     private fun stopTunnel() {
         lastError = null
+        alwaysOnDesired = false
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, false)
+            .apply()
         stopTunnelInternal(notifyProblem = false)
     }
 
@@ -660,93 +892,65 @@ class KartoshkaVpnService : VpnService() {
 
     private fun connectionText(): String = if (activeAutoMode) "Авто-режим" else "Подключено"
 
-    private fun startHealthChecks() {
+    private fun startHealthChecks(fast: Boolean = false) {
         Log.i(TAG, "health checks scheduled running=$running restarting=$restarting")
         handler.removeCallbacks(healthCheck)
         healthFailures = 0
-        handler.postDelayed(healthCheck, 8_000)
+        healthChecking = false
+        if (fast) {
+            fastCheckMode = true
+            fastChecksRemaining = 6
+            handler.postDelayed(healthCheck, 1_000)
+        } else {
+            fastCheckMode = false
+            fastChecksRemaining = 0
+            handler.postDelayed(healthCheck, 8_000)
+        }
     }
 
-    private fun probeCoreDns(): Boolean {
-        val port = healthPort
-        if (port == 0 || healthUser.isBlank() || healthPass.isBlank()) return false
-        val id = (System.nanoTime() and 0xFFFF).toInt()
-        // A unique name per probe defeats the DNS cache: a cached answer would
-        // keep the health check green even after the proxy path died.
-        val name = "kpv-${System.nanoTime().toString(36)}.connectivitycheck.gstatic.com"
-        val query = ByteArrayOutputStream()
-        query.write(id shr 8)
-        query.write(id and 0xFF)
-        query.write(0x01); query.write(0x00) // RD
-        query.write(0x00); query.write(0x01) // QDCOUNT
-        query.write(0x00); query.write(0x00) // ANCOUNT
-        query.write(0x00); query.write(0x00) // NSCOUNT
-        query.write(0x00); query.write(0x00) // ARCOUNT
-        for (label in name.split('.')) {
-            val bytes = label.toByteArray(Charsets.US_ASCII)
-            query.write(bytes.size)
-            query.write(bytes)
+    private fun probeCoreHttp(): Boolean {
+        val path = healthSocketPath
+        if (path.isBlank()) return false
+        val endpoints = listOf(
+            "http://connectivitycheck.gstatic.com/generate_204",
+            "http://clients3.google.com/generate_204"
+        )
+        // Alternate the first endpoint so both are exercised over time, while
+        // still trying the other one in the same probe if the first fails.
+        val start = (healthProbeIndex++ and Int.MAX_VALUE) % endpoints.size
+        for (offset in endpoints.indices) {
+            val endpoint = endpoints[(start + offset) % endpoints.size]
+            val host = endpoint.substringAfter("://").substringBefore('/')
+            Log.i(TAG, "health probe start endpoint=$host")
+            val probeStarted = android.os.SystemClock.elapsedRealtime()
+            if (probeHttpEndpoint(path, endpoint)) {
+                latencyMs = android.os.SystemClock.elapsedRealtime() - probeStarted
+                Log.i(TAG, "health probe ok endpoint=$host")
+                return true
+            }
         }
-        query.write(0)
-        query.write(0x00); query.write(0x01) // A
-        query.write(0x00); query.write(0x01) // IN
-        val packet = query.toByteArray()
+        latencyMs = null
+        return false
+    }
 
+    private fun probeHttpEndpoint(path: String, endpoint: String): Boolean {
         return try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress("127.0.0.1", port), 4_000)
+            LocalSocket().use { socket ->
+                socket.connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM))
                 socket.soTimeout = 4_000
-                val output = socket.getOutputStream()
-                val input = socket.getInputStream()
-
-                // SOCKS5: offer username/password authentication only.
-                output.write(byteArrayOf(0x05, 0x01, 0x02))
-                output.flush()
-                val greeting = ByteArray(2)
-                readFully(input, greeting)
-                if (greeting[0].toInt() != 0x05 || greeting[1].toInt() != 0x02) return false
-
-                val user = healthUser.toByteArray(Charsets.UTF_8)
-                val pass = healthPass.toByteArray(Charsets.UTF_8)
-                output.write(byteArrayOf(0x01, user.size.toByte()))
-                output.write(user)
-                output.write(pass.size)
-                output.write(pass)
-                output.flush()
-                val auth = ByteArray(2)
-                readFully(input, auth)
-                if (auth[1].toInt() != 0x00) return false
-
-                // CONNECT 1.1.1.1:53 (TCP DNS) through the same outbound.
-                output.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x00, 0x35))
-                output.flush()
-                val reply = ByteArray(4)
-                readFully(input, reply)
-                if (reply[1].toInt() != 0x00) return false
-                when (reply[3].toInt()) {
-                    0x01 -> readFully(input, ByteArray(4))
-                    0x04 -> readFully(input, ByteArray(16))
-                    0x03 -> {
-                        val length = ByteArray(1)
-                        readFully(input, length)
-                        readFully(input, ByteArray(length[0].toInt() and 0xFF))
-                    }
-                    else -> return false
+                val host = endpoint.substringAfter("://").substringBefore('/')
+                val request = "GET $endpoint HTTP/1.1\r\n" +
+                    "Host: $host\r\n" +
+                    "User-Agent: KartoshkaVPN-health\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+                socket.outputStream.flush()
+                val statusLine = readHttpStatusLine(socket.inputStream)
+                val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+                if (status != 204) {
+                    Log.w(TAG, "health probe unexpected status=$status")
                 }
-                readFully(input, ByteArray(2)) // bound port
-
-                output.write(byteArrayOf((packet.size shr 8).toByte(), packet.size.toByte()))
-                output.write(packet)
-                output.flush()
-                val lengthBytes = ByteArray(2)
-                readFully(input, lengthBytes)
-                val length = ((lengthBytes[0].toInt() and 0xFF) shl 8) or (lengthBytes[1].toInt() and 0xFF)
-                if (length < 12) return false
-                val response = ByteArray(length)
-                readFully(input, response)
-                val responseId = ((response[0].toInt() and 0xFF) shl 8) or (response[1].toInt() and 0xFF)
-                val isResponse = (response[2].toInt() and 0x80) != 0
-                responseId == id && isResponse
+                status == 204
             }
         } catch (error: Throwable) {
             Log.w(TAG, "health probe error: ${error.javaClass.simpleName}")
@@ -754,18 +958,24 @@ class KartoshkaVpnService : VpnService() {
         }
     }
 
-    private fun readFully(input: InputStream, buffer: ByteArray) {
-        var offset = 0
-        while (offset < buffer.size) {
-            val read = input.read(buffer, offset, buffer.size - offset)
-            if (read < 0) throw java.io.EOFException("health probe closed the stream")
-            offset += read
+    private fun readHttpStatusLine(input: InputStream): String {
+        val line = StringBuilder()
+        while (line.length < 512) {
+            val byte = input.read()
+            if (byte < 0 || byte == '\n'.code) break
+            if (byte != '\r'.code) line.append(byte.toChar())
         }
+        return line.toString()
     }
 
     override fun onRevoke() {
         lastError = "VPN отключён другим приложением или пользователем."
         Log.i(TAG, "VPN permission revoked")
+        alwaysOnDesired = false
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_ALWAYS_ON, false)
+            .apply()
         notifyProblem(lastError!!)
         stopTunnelInternal(notifyProblem = false)
         super.onRevoke()
@@ -774,6 +984,7 @@ class KartoshkaVpnService : VpnService() {
     override fun onDestroy() {
         Log.i(TAG, "service onDestroy")
         stopTunnelInternal(notifyProblem = false)
+        destroying = true
         super.onDestroy()
     }
 

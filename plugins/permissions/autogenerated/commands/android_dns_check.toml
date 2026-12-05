@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-android-dns-check"
+description = "Enables the android_dns_check command without any pre-configured scope."
+commands.allow = ["android_dns_check"]
+
+[[permission]]
+identifier = "deny-android-dns-check"
+description = "Denies the android_dns_check command without any pre-configured scope."
+commands.deny = ["android_dns_check"]

@@ -1,6 +1,6 @@
 [package]
 name = "kartoshka-vpn"
-version = "0.9.10"
+version = "0.10.4"
 description = "КартошкаVPN desktop client"
 authors = ["КартошкаVPN"]
 edition = "2021"

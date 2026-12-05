@@ -193,6 +193,16 @@ const DEFAULT_DIRECT = {
   domains: ['domain:ru', 'domain:xn--p1ai', 'geosite:category-ru', 'geosite:private', 'domain:localhost'],
   ips: ['geoip:ru', 'geoip:private', '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10']
 };
+// Android has no geosite.dat/geoip.dat next to libXray: the in-process core
+// resolves those files relative to /system/bin and fails the whole config.
+// Keep only matchers that are built into the core; desktop keeps the full set.
+function directLists(geodata) {
+  const keep = (value) => geodata || !/^(geosite|geoip):/.test(value);
+  return {
+    domains: DEFAULT_DIRECT.domains.filter(keep),
+    ips: DEFAULT_DIRECT.ips.filter(keep)
+  };
+}
 
 // DNS modes, measured in docs/perf.md:
 //   system  — no dns block, exactly 0.9.0: the core never resolves a name on its
@@ -214,11 +224,11 @@ export const ANDROID_TUN_NAME = 'kpv0';
 export const ANDROID_TUN_MTU = 1500;
 export const ANDROID_TUN_MTU_MIN = 1280;
 export const ANDROID_TUN_MTU_MAX = 1500;
-function builtinDns() {
+function builtinDns(geodata) {
   return {
     tag: DNS_INBOUND_TAG,
     servers: [
-      { address: DOH_SERVERS.ru, domains: ['domain:ru', 'geosite:category-ru'], skipFallback: true },
+      { address: DOH_SERVERS.ru, domains: ['domain:ru', ...(geodata ? ['geosite:category-ru'] : [])], skipFallback: true },
       { address: DOH_SERVERS.fallback }
     ],
     queryStrategy: 'UseIPv4',
@@ -229,6 +239,7 @@ function builtinDns() {
 export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = null, options = {}) {
   if (!['all', 'auto', 'split'].includes(routeMode)) failCode('config.routeMode');
   if (!Array.isArray(nodes)) failCode('config.nodes');
+  const geodata = options.geodata !== false;
   const selected = nodes.find(node => node?.id === selectedId);
   if (!selected) failCode('config.noSelection');
   const profileRules = routeMode !== 'all' && Array.isArray(routingProfile?.rules) ? routingProfile.rules : null;
@@ -253,8 +264,9 @@ export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = n
     }
   } else if (routeMode !== 'all') {
     needsDirect = true;
-    rules.push({ type: 'field', domain: DEFAULT_DIRECT.domains, outboundTag: 'direct' });
-    rules.push({ type: 'field', ip: DEFAULT_DIRECT.ips, outboundTag: 'direct' });
+    const direct = directLists(geodata);
+    rules.push({ type: 'field', domain: direct.domains, outboundTag: 'direct' });
+    rules.push({ type: 'field', ip: direct.ips, outboundTag: 'direct' });
   }
   const dnsMode = DNS_MODES.includes(options.dns) ? options.dns : 'system';
   // Android always needs the DNS module: the TUN captures UDP/53, so a config
@@ -314,15 +326,16 @@ export function buildXrayConfig(nodes, selectedId, routeMode, routingProfile = n
     ],
     outbounds,
     ...(rules.length ? { routing: { domainStrategy, ...(balanced ? { balancers: [{ tag: 'auto', selector: ['proxy-'], strategy: { type: 'leastPing' } }] } : {}), rules } } : {}),
-    ...(rules.length && dnsMode === 'builtin' ? { dns: builtinDns() } : {}),
+    ...(rules.length && dnsMode === 'builtin' ? { dns: builtinDns(geodata) } : {}),
     ...(balanced ? { observatory: { subjectSelector: ['proxy-'], probeUrl: 'https://www.gstatic.com/generate_204', probeInterval: '30s', enableConcurrency: true } } : {})
   };
 }
 
 /**
  * Android configuration: one TUN inbound instead of the desktop HTTP/SOCKS
- * listeners. The service adds its own loopback-only health-check SOCKS inbound
- * at runtime; there is no user-facing proxy listener.
+ * listeners. The service adds its own health-check HTTP inbound on a Unix-domain
+ * socket at runtime; the application opens no TCP listener and has no
+ * user-facing proxy port.
  */
 export function buildAndroidXrayConfig(nodes, selectedId, routeMode, routingProfile = null, options = {}) {
   const mtu = options.mtu === undefined ? ANDROID_TUN_MTU : Number(options.mtu);
@@ -331,6 +344,8 @@ export function buildAndroidXrayConfig(nodes, selectedId, routeMode, routingProf
   }
   const config = buildXrayConfig(nodes, selectedId, routeMode, routingProfile, {
     ...options,
+    // The Android APK does not ship geoip.dat/geosite.dat.
+    geodata: false,
     // Android never falls back to plain DNS: the TUN captures UDP/53 and the
     // built-in DoH module answers it through the proxy outbound.
     dns: 'builtin',

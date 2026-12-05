@@ -21,6 +21,34 @@ function parseOne(link) { const result = parseSubscriptionDetailed(link); assert
 function config(link, mode = 'all') { const node = parseOne(link); return buildXrayConfig([node], node.id, mode); }
 function code(fn) { try { fn(); } catch (error) { return error.code; } return 'no-error'; }
 
+test('vless-ссылка не зависит от разбора authority неспециальной схемы в старом WebView', () => {
+  // Chromium/WebView before M120 parse vless://user@host:port as an opaque path:
+  // hostname is empty and pathname contains "//user@host:port". The parser must
+  // not hand a non-special scheme to the platform URL constructor at all.
+  const RealURL = globalThis.URL;
+  const seen = [];
+  globalThis.URL = class extends RealURL {
+    constructor(input, base) {
+      seen.push(String(input));
+      if (typeof input === 'string' && /^(vless|trojan|hy2|hysteria2|ss):\/\//i.test(input)) {
+        throw new TypeError('legacy WebView cannot parse a non-special scheme');
+      }
+      super(input, base);
+    }
+  };
+  try {
+    const node = parseOne(`vless://${id}@10.0.2.2:18443?encryption=none&security=none&type=tcp#UI-Test`);
+    assert.equal(node.outbound.server, '10.0.2.2');
+    assert.equal(node.outbound.server_port, 18443);
+    assert.equal(node.outbound.uuid, id);
+    assert.equal(node.name, 'UI-Test');
+    assert.ok(seen.length > 0);
+    assert.ok(seen.every((value) => value.startsWith('https://')), seen.join('\n'));
+  } finally {
+    globalThis.URL = RealURL;
+  }
+});
+
 test('подписка 3x-ui: base64, разные протоколы и прежняя модель узла', () => {
   const result = parseSubscriptionDetailed(Buffer.from([vless,xhttp,vmess,trojan,ss,hy2].join('\n')).toString('base64'));
   assert.deepEqual(result.errors, []); assert.deepEqual(result.nodes.map(n => n.protocol), ['VLESS','VLESS','VMess','Trojan','Shadowsocks','Hysteria2']);
@@ -103,6 +131,16 @@ test('split и auto используют настоящие правила geosi
   }
   const all = config(vless);
   assert.equal(all.routing, undefined); assert.deepEqual(all.outbounds.map(o => o.tag), ['proxy']);
+});
+test('Android split/auto не отправляют .ru и .рф через зарубежный proxy', () => {
+  const n = parseOne(vless);
+  for (const mode of ['split', 'auto']) {
+    const c = buildAndroidXrayConfig([n], n.id, mode);
+    const directRule = c.routing.rules.find((rule) => rule.outboundTag === 'direct' && rule.domain);
+    assert.ok(directRule?.domain.includes('domain:ru'));
+    assert.ok(directRule?.domain.includes('domain:xn--p1ai'));
+    assert.equal(c.outbounds[0].tag, 'proxy', 'остальные адреса используют proxy как default outbound');
+  }
 });
 test('правила из подписки заменяют встроенные и добавляют block', () => {
   const n = parseOne(vless);
@@ -447,6 +485,35 @@ test('Android: MTU ограничен 1280–1500, dns-out добавлен то
   assert.equal(code(() => buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1279 })), 'config.androidMtu');
   assert.equal(code(() => buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1501 })), 'config.androidMtu');
   assert.equal(buildAndroidXrayConfig([node], node.id, 'all', null, { mtu: 1400 }).inbounds[0].settings.mtu, 1400);
+});
+
+test('Android: конфиг не требует отсутствующих geosite.dat/geoip.dat', () => {
+  const node = parseOne(vless);
+  const android = buildAndroidXrayConfig([node], node.id, 'auto');
+  const androidText = JSON.stringify(android);
+  assert.ok(!/geosite:|geoip:/.test(androidText), 'Android не должен ссылаться на geodata без файлов');
+  assert.ok(android.routing.rules.some((rule) => rule.domain?.includes('domain:ru')));
+  assert.ok(android.routing.rules.some((rule) => rule.ip?.includes('10.0.0.0/8')));
+  // Desktop keeps the full categories: its sidecar ships geoip.dat/geosite.dat.
+  const desktopText = JSON.stringify(buildXrayConfig([node], node.id, 'auto'));
+  assert.ok(desktopText.includes('geosite:category-ru'));
+});
+
+test('Android: xray run -test проходит без XRAY_LOCATION_ASSET и geodata', { skip: !process.env.XRAY_TEST_BIN }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kartovpn-android-nogeo-'));
+  try {
+    const node = parseOne(vless);
+    const path = join(dir, 'android.json');
+    writeFileSync(path, JSON.stringify(buildAndroidXrayConfig([node], node.id, 'auto')), { mode: 0o600 });
+    const env = { ...process.env };
+    delete env.XRAY_LOCATION_ASSET;
+    const result = spawnSync(process.env.XRAY_TEST_BIN, ['run', '-test', '-config', path], {
+      encoding: 'utf8',
+      cwd: dir,
+      env
+    });
+    assert.equal(result.status, 0, `Android-конфиг требует geodata: ${result.stderr} ${result.stdout}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('Android: VLESS Reality, XHTTP, Trojan и Hysteria2 проходят xray run -test', { skip: !process.env.XRAY_TEST_BIN }, () => {

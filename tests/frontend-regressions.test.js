@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { parseSubscriptionDetailed, parseUserinfo, parseHappRouting } from '../src/subscription.js';
-import { buildXrayConfig } from '../src/xray-config.js';
+import { buildXrayConfig, buildAndroidXrayConfig } from '../src/xray-config.js';
 import { t, setLanguage, getLanguage, locale, errorText as localizedError, countryCodeFor } from '../src/i18n.js';
 import { VERSION } from '../src/version.js';
 import { icon } from '../src/icons.js';
@@ -18,7 +18,7 @@ const U4 = '44444444-4444-4444-8444-444444444444';
 const link = (uuid, host = 'one.example', name = 'Node', type = 'tcp') => `vless://${uuid}@${host}:443?type=${type}#${name}`;
 const key = 'kartoshka.state.v2';
 const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
-  .replace(/^import .*;\s*$/gm, '') + `\n;globalThis.hooks = { state, prepareImport, applyImport, runImport, applyPendingImport, importSummary, ensurePin, selectServer, toggleConnection, toggleDisabled, pingProxy, pingOne, pingAll, refreshSubscription, deleteSubscription, homeMarkup, serversMarkup, settingsMarkup, logsMarkup, statusInfo, nodeIdentity, nodeSignature, commitData, render, setLanguage, mergeKey, enrichCountries, handleHealth, failoverCandidate, protectNodeAddress, setDnsProtection, setFastReconnect, dnsProtectionOn, fastReconnectOn, homeMarkup, settingsMarkup };`;
+  .replace(/^import .*;\s*$/gm, '') + `\n;globalThis.hooks = { state, prepareImport, applyImport, runImport, applyPendingImport, importSummary, ensurePin, selectServer, toggleConnection, toggleDisabled, pingProxy, pingOne, pingAll, refreshSubscription, deleteSubscription, homeMarkup, serversMarkup, settingsMarkup, logsMarkup, statusInfo, nodeIdentity, nodeSignature, commitData, render, setLanguage, mergeKey, enrichCountries, handleHealth, failoverCandidate, protectNodeAddress, setDnsProtection, setFastReconnect, dnsProtectionOn, fastReconnectOn, checkDns, dockMarkup, refreshAndroidTunnel };`;
 
 function storage(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -28,7 +28,7 @@ function storage(initial = {}) {
     setItem(k, v) { this.writes++; if (this.fail) throw new Error('quota containing private url'); data.set(k, String(v)); }
   };
 }
-async function setup({ initial = {}, native = false, overrides = {}, store = storage(initial) } = {}) {
+async function setup({ initial = {}, native = false, android = false, fastTimers = false, overrides = {}, store = storage(initial) } = {}) {
   let html = '', elements = new Map();
   const app = {};
   Object.defineProperty(app, 'innerHTML', { get: () => html, set: (value) => { html = value; elements = new Map(); } });
@@ -40,8 +40,10 @@ async function setup({ initial = {}, native = false, overrides = {}, store = sto
   const calls = { disconnect: 0, connect: 0, ping: 0, proxyPing: 0, pin: 0, configs: [], countries: 0, probes: 0 };
   const PIN = Array.from({ length: 32 }, () => 'cd').join(':');
   const bridge = {
-    getCapabilities: () => ({ native }),
+    getCapabilities: () => ({ native, android }),
     async watchProxyExit() {},
+    async status() { return { running: false }; },
+    async info() { return { sdkInt: 36, notificationsGranted: true, localNetworkSupported: true }; },
     async disconnect() { calls.disconnect++; return { ok: true }; },
     async connect({ config }) { calls.connect++; calls.configs.push(config); return { ok: true }; },
     async probeInternet() { return '192.0.2.1'; },
@@ -59,10 +61,11 @@ async function setup({ initial = {}, native = false, overrides = {}, store = sto
   };
   const context = {
     localStorage: store, document, window: { setInterval() {} }, CSS: { escape: (s) => s }, desktopBridge: bridge,
-    parseSubscriptionDetailed, parseUserinfo, parseHappRouting, buildXrayConfig, t, setLanguage, getLanguage, locale, localizedError, countryCodeFor,
+    parseSubscriptionDetailed, parseUserinfo, parseHappRouting, buildXrayConfig, buildAndroidXrayConfig, t, setLanguage, getLanguage, locale, localizedError, countryCodeFor,
     icon, VERSION, countryByCode, countryLabel, flagPath, detectCountry, groupByCountry,
     migrateState, snapshot, subscriptionIdFor, subscriptionNameFor, mergeSubscriptionNodes, removeSubscription, restoreSubscription, nodeEndpoint, mergeKey,
-    console, URL, Date, Number, setTimeout, JSON, navigator: { clipboard: { async writeText() {} } }
+    console, URL, Date, Number, setTimeout: fastTimers ? (fn, ms) => setTimeout(fn, Math.min(ms, 1)) : setTimeout,
+    setInterval: () => 0, clearInterval() {}, JSON, navigator: { clipboard: { async writeText() {} } }
   };
   vm.runInNewContext(source, context, { filename: 'mock-main.js' });
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -343,6 +346,26 @@ test('тумблеры DNS и TFO синхронизированы между г
     assert.ok(/aria-label="[^"]+"/.test(dns) && /aria-label="[^"]+"/.test(tfo), 'есть aria-label');
   }
 });
+test('Android: панель DNS отображается, а disconnected check не подтверждает защиту', async () => {
+  const h = await setup({ native: true, android: true, overrides: {
+    async dnsCheck() { return [{ source: 'failed', protected: false }]; }
+  }});
+  assert.match(h.settingsMarkup(), /Проверка защиты DNS/);
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, false);
+  assert.doesNotMatch(h.settingsMarkup(), /Работает: ответил/);
+});
+test('Android: DNS success requires protected=true and DoH/cache source', async () => {
+  const h = await setup({ native: true, android: true, overrides: {
+    async dnsCheck() { return [{ source: 'doh', server: 'Яндекс DNS', server_ip: '77.88.8.8', via: 'android-tun', protected: false }]; }
+  }});
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, false);
+  h.bridge.dnsCheck = async () => [{ source: 'doh', server: 'Яндекс DNS', server_ip: '77.88.8.8', via: 'android-tun', protected: true }];
+  await h.checkDns();
+  assert.equal(h.state.dnsCheck.ok, true);
+  assert.match(h.settingsMarkup(), /Работает: ответил Яндекс DNS/);
+});
 test('TFO при активном подключении не рвёт сессию и отключается после двух сбоев', async () => {
   const h = await setup({ native: true });
   h.state.connection = 'connected';
@@ -379,4 +402,81 @@ test('Android API 30: локальная сеть показана как нед
   assert.match(markup, /Android API 30/);
   assert.match(markup, /id="android-local-network"[^>]*disabled/);
   assert.equal(h.state.notice.text, t('notice.androidNotificationsDenied'));
+});
+
+
+test('Android: denied VPN consent returns to idle without waiting for a server', async () => {
+  const h = await setup({native:true,android:true,fastTimers:true,overrides:{async connect(){return {consentDenied:true};}}});
+  await importAndApply(h,link(U1));
+  await h.toggleConnection();
+  assert.equal(h.state.connection,'idle');
+  assert.equal(h.state.message.key,'state.consentDenied');
+});
+
+test('Android: a service that never starts fails within the bounded polling budget', async () => {
+  let checks=0;
+  const h=await setup({native:true,android:true,fastTimers:true,overrides:{async status(){checks++;return {running:false};}}});
+  await importAndApply(h,link(U1));
+  await h.toggleConnection();
+  assert.equal(h.state.connection,'error');
+  assert.ok(checks <= 65);
+  assert.equal(h.calls.disconnect,1);
+});
+
+test('Android: native server failure is shown as error, never as connected', async () => {
+  let started=false;
+  const h=await setup({native:true,android:true,fastTimers:true,overrides:{async connect(){started=true;return {};},async status(){return started?{running:false,message:'Server did not confirm VPN traffic'}:{running:false};}}});
+  await importAndApply(h,link(U1));
+  await h.toggleConnection();
+  assert.equal(h.state.connection,'error');
+  assert.match(h.state.message.params.text,/Server did not confirm/);
+});
+
+test('Android: cancelling an outstanding permission request prevents a late connect result', async () => {
+  let resolveConnect;
+  const h=await setup({native:true,android:true,fastTimers:true,overrides:{async connect(){return new Promise(r=>{resolveConnect=r;});}}});
+  await importAndApply(h,link(U1));
+  const pending=h.toggleConnection();
+  for(let i=0;i<20&&!resolveConnect;i++) await new Promise(r=>setTimeout(r,1));
+  assert.equal(h.state.connection,'connecting');
+  assert.equal(h.toggleDisabled(h.state.servers[0]),false);
+  await h.toggleConnection();
+  resolveConnect({running:true});
+  await pending;
+  assert.equal(h.state.connection,'idle');
+  assert.equal(h.state.activeNode,null);
+});
+
+test('Android: immediate cancellation during config preparation never invokes native connect', async () => {
+  let connects=0;
+  const h=await setup({native:true,android:true,fastTimers:true,overrides:{async connect(){connects++;return {};}}});
+  await importAndApply(h,link(U1));
+  const pending=h.toggleConnection();
+  await h.toggleConnection();
+  await pending;
+  assert.equal(connects,0);
+  assert.equal(h.state.connection,'idle');
+});
+
+test('Android: the home screen does not duplicate the connection card in a dock', async () => {
+  const h=await setup({native:true,android:true});
+  await importAndApply(h,link(U1));
+  h.state.activeNav='home';
+  assert.equal(h.dockMarkup(h.state.servers[0]),'');
+  h.state.activeNav='servers';
+  assert.match(h.dockMarkup(h.state.servers[0]),/mobile-dock/);
+  const css=readFileSync(new URL('../src/styles.css',import.meta.url),'utf8');
+  assert.match(css,/html\[data-platform="android"\] \.mobile-dock \{ position: static; bottom: auto; margin: 0 16px 20px;/);
+});
+
+test('Android: system stop/revoke is reflected in UI instead of leaving a false connected state', async () => {
+  let running=false;
+  const h=await setup({native:true,android:true,fastTimers:true,overrides:{async connect(){running=true;return {};},async status(){return {running};}}});
+  await importAndApply(h,link(U1));
+  await h.toggleConnection();
+  assert.equal(h.state.connection,'connected');
+  running=false;
+  await h.refreshAndroidTunnel();
+  assert.equal(h.state.connection,'idle');
+  assert.equal(h.state.activeNode,null);
 });

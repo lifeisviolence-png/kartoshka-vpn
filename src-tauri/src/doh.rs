@@ -89,6 +89,9 @@ pub struct Resolution {
     /// `bootstrap-ip` when the provider was reached by a pinned address,
     /// `system` when the answer came from the system resolver.
     pub via: String,
+    /// Set only by the desktop probe after it verifies the active VPN proxy.
+    #[serde(default)]
+    pub protected: bool,
 }
 
 impl Resolution {
@@ -99,6 +102,7 @@ impl Resolution {
             server: Some(provider.id.clone()),
             server_ip: Some(server_ip.to_string()),
             via: "bootstrap-ip".into(),
+            protected: false,
         }
     }
 }
@@ -263,7 +267,7 @@ fn system_lookup(name: &str) -> Option<IpAddr> {
 pub async fn resolve_using(name: &str, system: impl Fn(&str) -> Option<IpAddr>) -> Resolution {
     let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
     if let Ok(ip) = name.parse::<IpAddr>() {
-        return Resolution { ip: Some(ip.to_string()), source: "ip".into(), server: None, server_ip: None, via: "ip".into() };
+        return Resolution { ip: Some(ip.to_string()), source: "ip".into(), server: None, server_ip: None, via: "ip".into(), protected: false };
     }
     let list = providers();
     // All providers are queried at once: a slow one must not delay the answer,
@@ -294,11 +298,12 @@ pub async fn resolve_using(name: &str, system: impl Fn(&str) -> Option<IpAddr>) 
             server: Some(entry.server),
             server_ip: entry.server_ip.map(|ip| ip.to_string()),
             via: "cache".into(),
+            protected: false,
         };
     }
     match system(&name) {
-        Some(ip) => Resolution { ip: Some(ip.to_string()), source: "system".into(), server: None, server_ip: None, via: "system".into() },
-        None => Resolution { ip: None, source: "failed".into(), server: None, server_ip: None, via: "none".into() },
+        Some(ip) => Resolution { ip: Some(ip.to_string()), source: "system".into(), server: None, server_ip: None, via: "system".into(), protected: false },
+        None => Resolution { ip: None, source: "failed".into(), server: None, server_ip: None, via: "none".into(), protected: false },
     }
 }
 

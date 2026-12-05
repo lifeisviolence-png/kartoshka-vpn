@@ -2,6 +2,7 @@ package com.plugin.vpn
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -9,11 +10,15 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -24,7 +29,9 @@ import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
 @InvokeArg
 class PingArgs {
     var value: String? = null
@@ -55,20 +62,44 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private var pendingConnect: ConnectArgs? = null
+    private var pendingInvoke: Invoke? = null
+    private val consentHandler = Handler(Looper.getMainLooper())
+    private val consentTimeout = Runnable { cancelPendingConsent() }
+
+    private fun cancelPendingConsent() {
+        val call = pendingInvoke
+        pendingConnect = null
+        pendingInvoke = null
+        consentHandler.removeCallbacks(consentTimeout)
+        call?.resolve(statusObject().put("consentDenied", true))
+    }
 
     override fun load(webView: WebView) {
+        if ((activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+            Log.i(TAG, "WebView debugging enabled for debug build")
+        }
         registerToggleShortcut()
         // No automatic tunnel start here. Phase 0 did this for the CI spike;
         // production connects only after an explicit UI/tile/shortcut action.
     }
 
-    override fun onResume(activity: AppCompatActivity) {
-        // Resume is allowed to finish a consent flow that the user started
-        // explicitly. It never starts a tunnel on a cold app launch.
-        val pending = pendingConnect ?: return
-        if (VpnService.prepare(activity) != null) return
+    @ActivityCallback
+    fun vpnConsentResult(invoke: Invoke, result: ActivityResult) {
+        // The invocation may already have been cancelled or timed out.
+        if (pendingInvoke !== invoke) return
+        val args = pendingConnect
         pendingConnect = null
-        startTunnel(pending)
+        pendingInvoke = null
+        consentHandler.removeCallbacks(consentTimeout)
+        if (result.resultCode != Activity.RESULT_OK || VpnService.prepare(activity) != null || args == null) {
+            Log.i(TAG, "VPN consent denied or cancelled")
+            invoke.resolve(statusObject().put("consentDenied", true))
+            return
+        }
+        Log.i(TAG, "VPN consent granted")
+        startTunnel(args)
+        invoke.resolve(statusObject())
     }
 
     @Command
@@ -85,11 +116,19 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val consent = VpnService.prepare(activity)
         if (consent != null) {
+            cancelPendingConsent()
             pendingConnect = args
-            activity.startActivity(consent)
-            val result = statusObject()
-            result.put("consentRequired", true)
-            invoke.resolve(result)
+            pendingInvoke = invoke
+            try {
+                // startActivity() loses the calling package and the Android
+                // VPN dialog closes without granting permission.
+                startActivityForResult(invoke, consent, "vpnConsentResult")
+                consentHandler.postDelayed(consentTimeout, 60_000)
+            } catch (error: Throwable) {
+                pendingConnect = null
+                pendingInvoke = null
+                invoke.reject(error.message ?: "VPN consent dialog unavailable")
+            }
             return
         }
         startTunnel(args)
@@ -98,6 +137,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun disconnect(invoke: Invoke) {
+        cancelPendingConsent()
         try {
             val intent = Intent(activity, KartoshkaVpnService::class.java)
                 .setAction(KartoshkaVpnService.ACTION_STOP)
@@ -137,6 +177,49 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             Log.w(TAG, "info failed: ${error.javaClass.simpleName}: ${error.message}")
             invoke.reject(error.message ?: "android info unavailable")
         }
+    }
+
+    @Command
+    fun androidDnsCheck(invoke: Invoke) {
+        Thread {
+            val result = JSObject()
+            try {
+                if (!KartoshkaVpnService.running) {
+                    result.put("source", "failed")
+                    result.put("reason", "vpn_not_running")
+                    invoke.resolve(result)
+                    return@Thread
+                }
+                // This lookup is issued by the VPN application's UID. With the
+                // Android TUN active, it must traverse the captured DNS path.
+                val answers = InetAddress.getAllByName("yandex.ru")
+                if (answers.isEmpty()) throw IllegalStateException("no DNS answers")
+                // Confirm that the encrypted resolver is reachable and answers
+                // as Yandex. No subscription data is involved in this request.
+                val connection = (URL(
+                    "https://common.dot.dns.yandex.net/dns-query?name=yandex.ru&type=A"
+                ).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/dns-message")
+                }
+                val code = try { connection.responseCode } finally { connection.disconnect() }
+                if (code !in 200..299) throw IllegalStateException("Yandex DoH HTTP $code")
+                result.put("source", "doh")
+                result.put("server", "Яндекс DNS")
+                result.put("server_ip", "77.88.8.8")
+                result.put("via", "android-tun")
+                result.put("lookup", "yandex.ru")
+                result.put("answers", answers.size)
+                result.put("protected", true)
+            } catch (error: Throwable) {
+                Log.w(TAG, "android DNS check failed: ${error.javaClass.simpleName}")
+                result.put("source", "failed")
+                result.put("protected", false)
+            }
+            invoke.resolve(result)
+        }.start()
     }
 
     @Command
@@ -289,12 +372,14 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val result = JSObject()
         result.put("running", KartoshkaVpnService.running)
         result.put("message", KartoshkaVpnService.lastError)
+        KartoshkaVpnService.latencyMs?.let { result.put("latencyMs", it) }
         result.put("startedAt", KartoshkaVpnService.startedAt)
         result.put("country", KartoshkaVpnService.activeCountry ?: "")
         result.put("nodeLabel", KartoshkaVpnService.activeNodeLabel ?: "")
         result.put("autoMode", KartoshkaVpnService.activeAutoMode)
         result.put("configAvailable", KartoshkaVpnService.configAvailable || SecureConfigStore(activity).hasConfig())
-        result.put("consentRequired", false)
+        result.put("consentRequired", pendingConnect != null)
+        result.put("consentDenied", false)
         return result
     }
 

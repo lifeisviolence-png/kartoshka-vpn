@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
   "android_notification_permission",
   "android_info",
   "android_open_notification_settings",
+  "android_dns_check",
 ];
 
 fn main() {

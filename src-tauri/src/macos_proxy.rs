@@ -11,6 +11,7 @@ use std::{
     ffi::c_void,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -500,11 +501,9 @@ pub fn require_no_foreign_proxy(snapshot: &Snapshot) -> Result<(), String> {
                     service.name
                 ));
             }
-            if proxy.enabled
-                && (proxy.server != LOCAL_HOST || proxy.port != LOCAL_PORT)
-            {
+            if proxy.enabled && foreign_proxy_is_active(proxy) {
                 return Err(format!(
-                    "В macOS уже включён другой {label}-proxy ({}) для сервиса «{}». Подключение заблокировано, чтобы не перезаписать настройки другого VPN. Отключите его в «Системных настройках → Сеть → Прокси» и повторите.",
+                    "В macOS уже включён работающий другой {label}-proxy ({}) для сервиса «{}». Подключение заблокировано, чтобы не перезаписать настройки другого VPN. Отключите его в «Системных настройках → Сеть → Прокси» и повторите.",
                     if proxy.server.is_empty() {
                         "без адреса".to_string()
                     } else {
@@ -516,6 +515,33 @@ pub fn require_no_foreign_proxy(snapshot: &Snapshot) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn foreign_proxy_is_active(proxy: &ProxyConfig) -> bool {
+    let host = proxy.server.trim();
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+    if !is_loopback {
+        // A remote proxy may be intentional even when its owner is not local;
+        // never overwrite it based on a network probe.
+        return true;
+    }
+    let addresses = if host.eq_ignore_ascii_case("localhost") {
+        (host, proxy.port)
+            .to_socket_addrs()
+            .ok()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    } else {
+        host.parse::<IpAddr>()
+            .ok()
+            .map(|ip| vec![SocketAddr::new(ip, proxy.port)])
+            .unwrap_or_default()
+    };
+    addresses.into_iter().any(|address| {
+        TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
+    })
 }
 
 fn verify(expected: &Snapshot) -> Result<(), String> {
@@ -706,26 +732,63 @@ fn apply_admin(before: &Snapshot, watchdog: &mut Child) -> Result<(), String> {
 fn compatible(current: &ServiceState, before: &ServiceState) -> bool {
     let applied = applied_service(before);
     let proxy_ok = |now: &ProxyConfig, was: &ProxyConfig, target: &ProxyConfig| {
-        now == was || now == target
+        // networksetup disables a proxy before restoring its endpoint. A crash
+        // between those writes leaves OUR endpoint disabled, not a foreign one.
+        now == was || (now.server == target.server
+            && now.port == target.port
+            && now.authenticated == target.authenticated)
     };
     current.name == before.name
         && proxy_ok(&current.web, &before.web, &applied.web)
         && proxy_ok(&current.secure_web, &before.secure_web, &applied.secure_web)
         && proxy_ok(&current.socks, &before.socks, &applied.socks)
-        && (current.bypass == before.bypass || current.bypass == applied.bypass)
-        && (current.auto_proxy == before.auto_proxy
-            || current.auto_proxy == applied.auto_proxy)
-        && (current.auto_discovery == before.auto_discovery
-            || current.auto_discovery == applied.auto_discovery)
+}
+
+fn restoration_plan(before: &Snapshot, current: &Snapshot) -> Result<Snapshot, String> {
+    before.validate()?;
+    current.validate()?;
+    let mut result = current.clone();
+    // Service order and membership can change when USB/VPN interfaces appear.
+    // Preserve new services and skip removed ones; never zip unrelated services.
+    for now in &mut result.services {
+        let Some(was) = before.services.iter().find(|service| service.name == now.name) else {
+            continue;
+        };
+        if !compatible(now, was) {
+            let applied = applied_service(was);
+            let field = [
+                ("HTTP", &now.web, &was.web, &applied.web),
+                ("HTTPS", &now.secure_web, &was.secure_web, &applied.secure_web),
+                ("SOCKS", &now.socks, &was.socks, &applied.socks),
+            ].into_iter().find(|(_, n, w, a)| {
+                *n != *w && !(n.server == a.server && n.port == a.port && n.authenticated == a.authenticated)
+            }).map(|(label, _, _, _)| label).unwrap_or("proxy");
+            return Err(format!("Сервис «{}»: {field}-proxy отличается от исходного и proxy КартошкаVPN; snapshot сохранён, чужие настройки не перезаписаны", now.name));
+        }
+        let applied = applied_service(was);
+        let mut target = was.clone();
+        // Three-way merge: restore our changes; retain unrelated user/app edits.
+        if now.bypass != was.bypass && now.bypass != applied.bypass {
+            target.bypass = now.bypass.clone();
+        }
+        if now.auto_proxy != was.auto_proxy && now.auto_proxy != applied.auto_proxy {
+            target.auto_proxy = now.auto_proxy.clone();
+        }
+        if now.auto_discovery != was.auto_discovery && now.auto_discovery != applied.auto_discovery {
+            target.auto_discovery = now.auto_discovery;
+        }
+        *now = target;
+    }
+    Ok(result)
 }
 
 fn restore_service(service: &ServiceState) -> Result<(), String> {
     let name = &service.name;
     // Disable before changing endpoints so a half-restored service never points
     // at a stale local listener.
-    let _ = run(&["-setwebproxystate", name, "off"]);
-    let _ = run(&["-setsecurewebproxystate", name, "off"]);
-    let _ = run(&["-setsocksfirewallproxystate", name, "off"]);
+    run(&["-setwebproxystate", name, "off"])?;
+    run(&["-setsecurewebproxystate", name, "off"])?;
+    run(&["-setsocksfirewallproxystate", name, "off"])?;
 
     if !service.auto_proxy.url.is_empty() {
         run(&["-setautoproxyurl", name, &service.auto_proxy.url])?;
@@ -754,7 +817,7 @@ fn restore_service(service: &ServiceState) -> Result<(), String> {
     if service.web.server.is_empty() {
         // `-setwebproxy` both sets the server and turns the proxy on. 0.0.0.0:0
         // is normalized back to an empty server; the state is restored below.
-        let _ = run(&["-setwebproxy", name, "0.0.0.0", "0"]);
+        run(&["-setwebproxy", name, "0.0.0.0", "0"])?;
     } else {
         run(&[
             "-setwebproxy",
@@ -767,7 +830,7 @@ fn restore_service(service: &ServiceState) -> Result<(), String> {
         run(&["-setwebproxystate", name, "off"])?;
     }
     if service.secure_web.server.is_empty() {
-        let _ = run(&["-setsecurewebproxy", name, "0.0.0.0", "0"]);
+        run(&["-setsecurewebproxy", name, "0.0.0.0", "0"])?;
     } else {
         run(&[
             "-setsecurewebproxy",
@@ -780,7 +843,7 @@ fn restore_service(service: &ServiceState) -> Result<(), String> {
         run(&["-setsecurewebproxystate", name, "off"])?;
     }
     if service.socks.server.is_empty() {
-        let _ = run(&["-setsocksfirewallproxy", name, "0.0.0.0", "0"]);
+        run(&["-setsocksfirewallproxy", name, "0.0.0.0", "0"])?;
     } else {
         run(&[
             "-setsocksfirewallproxy",
@@ -821,28 +884,30 @@ pub fn restore(before: &Snapshot) -> Result<(), String> {
 fn restore_standard(before: &Snapshot) -> Result<(), String> {
     before.validate()?;
     let current = capture()?;
-    if current.services.len() != before.services.len()
-        || !current
-            .services
-            .iter()
-            .zip(&before.services)
-            .all(|(now, was)| compatible(now, was))
-    {
-        return Err("Настройки proxy изменены другой программой; snapshot сохранён, настройки не перезаписаны".into());
-    }
-    for service in &before.services {
-        restore_service(service)?;
+    let target = restoration_plan(before, &current)?;
+    let mut expected = current;
+    for (index, service) in target.services.iter().enumerate() {
+        if expected.services[index] != *service {
+            verify(&expected)?;
+            restore_service(service)?;
+            expected.services[index] = service.clone();
+        }
     }
     let final_state = capture()?;
-    if final_state != *before {
+    if final_state != target {
         return Err("Не удалось вернуть точные настройки proxy macOS; snapshot сохранён для ручного восстановления".into());
     }
     Ok(())
 }
 
 fn restore_admin(before: &Snapshot) -> Result<(), String> {
+    let current = capture()?;
+    let target = restoration_plan(before, &current)?;
     let mut lines = vec!["#!/bin/sh".to_string(), "set -e".to_string()];
-    for service in &before.services {
+    for service in &target.services {
+        if current.services.iter().any(|now| now == service) {
+            continue;
+        }
         let name = service.name.as_str();
         push_command(&mut lines, &["-setwebproxystate", name, "off"]);
         push_command(&mut lines, &["-setsecurewebproxystate", name, "off"]);
@@ -898,7 +963,7 @@ fn restore_admin(before: &Snapshot) -> Result<(), String> {
     }
     run_admin_script(&(lines.join("\n") + "\n"))?;
     let final_state = capture()?;
-    if final_state != *before {
+    if final_state != target {
         return Err("Не удалось вернуть точные настройки proxy macOS после запроса администратора".into());
     }
     Ok(())
@@ -1368,6 +1433,89 @@ mod tests {
         let mut foreign = applied_snapshot(&before);
         foreign.services[0].web.server = "10.0.0.1".into();
         assert!(!compatible(&foreign.services[0], &before.services[0]));
+    }
+
+    #[test]
+    fn restores_real_usb_partial_rollback_with_disabled_https_endpoint() {
+        let mut usb = service();
+        usb.name = "USB 10/100 LAN".into();
+        usb.web = parse_proxy("Enabled: No\nServer: (null)\nPort: 0\n");
+        usb.secure_web = usb.web.clone();
+        usb.socks = usb.web.clone();
+        usb.auto_proxy = AutoProxyConfig { enabled: false, url: String::new() };
+        usb.auto_discovery = false;
+        usb.bypass = vec!["*.local".into(), "169.254/16".into()];
+        let before = Snapshot { services: vec![usb.clone()] };
+        let mut current = before.clone();
+        current.services[0].secure_web = local_proxy();
+        current.services[0].secure_web.enabled = false;
+        assert!(compatible(&current.services[0], &usb));
+        assert_eq!(restoration_plan(&before, &current).unwrap(), before);
+    }
+
+    #[test]
+    fn every_partial_proxy_restore_is_retryable() {
+        let before = Snapshot { services: vec![service()] };
+        for web in 0..3 {
+            for secure in 0..3 {
+                for socks in 0..3 {
+                    let mut current = applied_snapshot(&before);
+                    for (state, now, was) in [
+                        (web, &mut current.services[0].web, &before.services[0].web),
+                    ] {
+                        if state == 0 { *now = was.clone(); }
+                        if state == 1 { now.enabled = false; }
+                    }
+                    if secure == 0 { current.services[0].secure_web = before.services[0].secure_web.clone(); }
+                    if secure == 1 { current.services[0].secure_web.enabled = false; }
+                    if socks == 0 { current.services[0].socks = before.services[0].socks.clone(); }
+                    if socks == 1 { current.services[0].socks.enabled = false; }
+                    assert_eq!(restoration_plan(&before, &current).unwrap(), before,
+                        "partial state {web}/{secure}/{socks}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn service_order_additions_and_removals_do_not_block_restore() {
+        let mut second = service();
+        second.name = "USB".into();
+        let before = Snapshot { services: vec![service(), second.clone()] };
+        let mut extra = service();
+        extra.name = "New interface".into();
+        let current = Snapshot { services: vec![extra.clone(), applied_service(&second), applied_service(&service())] };
+        assert_eq!(restoration_plan(&before, &current).unwrap().services,
+            vec![extra.clone(), second, service()]);
+        let current = Snapshot { services: vec![extra.clone(), applied_service(&service())] };
+        assert_eq!(restoration_plan(&before, &current).unwrap().services, vec![extra, service()]);
+    }
+
+    #[test]
+    fn preserves_external_bypass_and_pac_edits_while_restoring_our_endpoints() {
+        let before = Snapshot { services: vec![service()] };
+        let mut current = applied_snapshot(&before);
+        current.services[0].bypass = vec!["new-user-rule.example".into()];
+        current.services[0].auto_proxy = AutoProxyConfig {
+            enabled: true, url: "https://new-pac.example/proxy.pac".into(),
+        };
+        let target = restoration_plan(&before, &current).unwrap();
+        assert_eq!(target.services[0].web, before.services[0].web);
+        assert_eq!(target.services[0].bypass, current.services[0].bypass);
+        assert_eq!(target.services[0].auto_proxy, current.services[0].auto_proxy);
+    }
+
+    #[test]
+    fn foreign_disabled_endpoint_and_authenticated_local_endpoint_are_not_overwritten() {
+        let before = Snapshot { services: vec![service()] };
+        let mut current = applied_snapshot(&before);
+        current.services[0].web.server = "10.0.0.1".into();
+        current.services[0].web.enabled = false;
+        let error = restoration_plan(&before, &current).unwrap_err();
+        assert!(error.contains("Wi-Fi") && error.contains("HTTP"));
+        current.services[0].web = local_proxy();
+        current.services[0].web.authenticated = true;
+        assert!(restoration_plan(&before, &current).is_err());
     }
 
     #[test]

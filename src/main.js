@@ -10,8 +10,13 @@ import { scrubLegacyStorage, legacyKeysPresent } from './secure-store.js';
 import { migrateState, snapshot, subscriptionIdFor, subscriptionNameFor, mergeSubscriptionNodes, removeSubscription, restoreSubscription, nodeEndpoint, mergeKey } from './state-model.js';
 
 const capabilities = desktopBridge.getCapabilities();
+const ANDROID = capabilities.android === true;
 const hostIsMac = /Mac/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '');
-if (typeof document !== 'undefined' && document.documentElement) document.documentElement.dataset.os = hostIsMac ? 'macos' : 'windows';
+const hostIsAndroid = /Android/i.test(globalThis.navigator?.userAgent || '');
+if (typeof document !== 'undefined' && document.documentElement) {
+  document.documentElement.dataset.os = hostIsMac ? 'macos' : 'windows';
+  document.documentElement.dataset.platform = hostIsAndroid ? 'android' : 'desktop';
+}
 const routeModeIds = ['all', 'auto', 'split'];
 const dnsModeIds = ['system', 'builtin'];
 const directScheme = /^(vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2):\/\//i;
@@ -82,13 +87,14 @@ const state = {
   proxyDiagnostics: '',
   proxyWarning: '',
   coreVersion: '',
-  message: { key: capabilities.native ? 'state.checkingProxy' : 'state.previewNoConnect' },
+  message: { key: capabilities.native ? (ANDROID ? 'state.checkingVpn' : 'state.checkingProxy') : 'state.previewNoConnect' },
   clientUpdate: { status: 'idle', info: null, error: '', progress: 0 },
   androidApps: [],
   androidAppsLoading: false,
   androidAppsError: '',
   androidAppsQuery: '',
-  androidInfo: null
+  androidInfo: null,
+  dnsCheck: null
 };
 // Effective values: stored settings stay untouched until the user flips a switch,
 // so a migration never rewrites the old settings object.
@@ -114,7 +120,6 @@ let latencyTimer = null;
 
 function persisted() { return snapshot({ ...state, nodes: state.servers }); }
 const NATIVE = capabilities.native;
-const ANDROID = capabilities.android === true;
 let persistTimer = null;
 let storageLocked = false;
 function snapshotText() { return JSON.stringify(persisted()); }
@@ -342,18 +347,22 @@ function statusInfo() {
     idle: [t('state.idle'), detail, 'idle'],
     connecting: [t('state.connecting'), detail, 'connecting'],
     disconnecting: [t('state.disconnecting'), detail, 'connecting'],
-    connected: [state.proxyCheckFailed ? t('state.proxyOn') : t('state.connected'), state.proxyCheckFailed ? t('state.proxyNotConfirmed') : t('state.proxyConfigured'), 'connected'],
+    connected: ANDROID
+      ? [t('state.connected'), state.proxyCheckFailed ? t('state.vpnNotConfirmed') : t('state.vpnConfigured'), 'connected']
+      : [state.proxyCheckFailed ? t('state.proxyOn') : t('state.connected'), state.proxyCheckFailed ? t('state.proxyNotConfirmed') : t('state.proxyConfigured'), 'connected'],
     error: [t('state.error'), detail, 'error']
   }[state.connection];
 }
 function actionLabel() {
   if (state.cleanupNeeded) return t('action.retryDisconnect');
   if (state.connection === 'connected') return t('action.disconnect');
+  if (ANDROID && state.connection === 'connecting') return t('action.cancelConnect');
   if (state.connection === 'connecting') return t('action.connecting');
   if (state.connection === 'disconnecting') return t('action.disconnecting');
   return t('action.connect');
 }
 function toggleDisabled(node) {
+  if (ANDROID && state.connection === 'connecting') return false;
   return busy() || (!state.cleanupNeeded && state.connection !== 'connected' && ((!state.bridgeReady && capabilities.native) || !node || Boolean(unsupportedReason(node))));
 }
 function scheduleRender() {
@@ -396,16 +405,18 @@ let lastModalMarkup = '';
 let lastToastMarkup = '';
 
 function shellMarkup() {
+  const runtimeLabel = ANDROID ? t('app.androidTunnel') : (capabilities.native ? t('app.windowsXray') : t('app.previewMode'));
+  const runtimeSubtitle = ANDROID ? t('app.androidSubtitle') : (capabilities.native ? t('app.windowsProxy') : t('app.preview'));
   return `<div class="shell">
     <aside class="sidebar">
       <div class="brand"><img class="brand-mark" src="/potato-mark.png" alt=""/><div class="brand-copy"><strong>Kartoshka<span>VPN</span></strong><small>${escapeHtml(t('app.tagline'))}</small></div></div>
       <nav class="nav" aria-label="${escapeHtml(t('app.navigation'))}">
         ${navItem('home', 'home', t('nav.home'))}${navItem('servers', 'server', t('nav.servers'))}${navItem('stats', 'chart', t('nav.stats'))}${navItem('settings', 'settings', t('nav.settings'))}${navItem('logs', 'logs', t('nav.logs'))}
       </nav>
-      <div class="sidebar-bottom">${navItem('about', 'info', t('nav.about'))}<div class="sidebar-foot"><span class="foot-dot ${state.connection === 'connected' ? 'on' : ''}"></span><span>${escapeHtml(capabilities.native ? t('app.windowsXray') : t('app.previewMode'))}</span></div><span class="sidebar-version">v${escapeHtml(VERSION)}</span></div>
+      <div class="sidebar-bottom">${navItem('about', 'info', t('nav.about'))}<div class="sidebar-foot"><span class="foot-dot ${state.connection === 'connected' ? 'on' : ''}"></span><span>${escapeHtml(runtimeLabel)}</span></div><span class="sidebar-version">v${escapeHtml(VERSION)}</span></div>
     </aside>
     <main class="main">
-      <header class="topbar"><div class="topbar-title"><h1>${escapeHtml(t(`nav.${state.activeNav}`))}</h1><span class="topbar-sub">${escapeHtml(capabilities.native ? t('app.windowsProxy') : t('app.preview'))}</span></div><div class="topbar-actions">${state.connection === 'connected' ? `<span class="session-chip">${icon('clock', 13)}<span data-duration>${formatDuration()}</span></span>` : ''}<button class="icon-button" data-action="refresh" aria-label="${escapeHtml(t('app.refresh'))}" title="${escapeHtml(t('app.refresh'))}" ${state.importing ? 'disabled' : ''}>${icon('refresh', 15)}</button></div></header>
+      <header class="topbar"><div class="topbar-title"><h1>${escapeHtml(t(`nav.${state.activeNav}`))}</h1><span class="topbar-sub">${escapeHtml(runtimeSubtitle)}</span></div><div class="topbar-actions">${state.connection === 'connected' ? `<span class="session-chip">${icon('clock', 13)}<span data-duration>${formatDuration()}</span></span>` : ''}<button class="icon-button" data-action="refresh" aria-label="${escapeHtml(t('app.refresh'))}" title="${escapeHtml(t('app.refresh'))}" ${state.importing ? 'disabled' : ''}>${icon('refresh', 15)}</button></div></header>
       <div id="page-host" class="page-host"></div>
     </main>
   </div><div id="modal-host"></div><div id="toast-host"></div>`;
@@ -413,6 +424,8 @@ function shellMarkup() {
 
 function dockMarkup(node) {
   if (!node || !['home', 'servers'].includes(state.activeNav)) return '';
+  // Home already has a full connect card. Never cover it with a second bar.
+  if (ANDROID && state.activeNav === 'home') return '';
   const [status, , statusClass] = statusInfo();
   return `<div class="mobile-dock" role="region" aria-label="${escapeHtml(t('control.selected'))}">
     ${nodeFlag(node, 'flag')}
@@ -422,7 +435,8 @@ function dockMarkup(node) {
 }
 
 function pageMarkup(node) {
-  return `${renderNotice()}${state.activeNav === 'home' ? homeMarkup(node) : state.activeNav === 'servers' ? serversMarkup(node) : state.activeNav === 'settings' ? settingsMarkup() : state.activeNav === 'stats' ? statsMarkup() : state.activeNav === 'logs' ? logsMarkup() : aboutMarkup()}${dockMarkup(node)}<footer class="footer-note"><span>${icon('shield', 13)} ${escapeHtml(t('footer.proxy'))}</span><span>${escapeHtml(t('footer.direct'))}</span></footer>`;
+  const footer = ANDROID ? '' : `<footer class="footer-note"><span>${icon('shield', 13)} ${escapeHtml(t('footer.proxy'))}</span><span>${escapeHtml(t('footer.direct'))}</span></footer>`;
+  return `${renderNotice()}${state.activeNav === 'home' ? homeMarkup(node) : state.activeNav === 'servers' ? serversMarkup(node) : state.activeNav === 'settings' ? settingsMarkup() : state.activeNav === 'stats' ? statsMarkup() : state.activeNav === 'logs' ? logsMarkup() : aboutMarkup()}${dockMarkup(node)}${footer}`;
 }
 
 function modalMarkupForState() {
@@ -562,7 +576,7 @@ function homeMarkup(selected) {
       ${reason ? `<div class="inline-warning">${escapeHtml(reason)}</div>` : ''}
       ${differs ? `<div class="inline-note">${escapeHtml(t('home.activeUnchanged'))}</div>` : ''}
       ${selected?.source === 'subscription-retained' ? `<div class="inline-warning">${escapeHtml(t('home.retained'))}</div>` : ''}
-      ${state.connection === 'connected' && state.proxyCheckFailed ? `<div class="inline-warning" role="status">${escapeHtml(t('home.proxyCheckFailed'))}</div>` : ''}
+      ${state.connection === 'connected' && state.proxyCheckFailed && !ANDROID ? `<div class="inline-warning" role="status">${escapeHtml(t('home.proxyCheckFailed'))}</div>` : ''}
       ${state.connection === 'error' ? `<div class="error-box" role="alert">${escapeHtml(messageText(state.message))}</div>` : ''}
       ${state.diagnostics ? `<details class="diagnostics"><summary>${escapeHtml(t('home.diagnostics'))}</summary><pre>${escapeHtml(state.diagnostics)}</pre></details>` : ''}
     </div>
@@ -657,13 +671,13 @@ function serversMarkup(node) {
       <div class="detail-head"><span class="overline">${escapeHtml(t('control.selected'))}</span><span class="connection-badge ${statusClass}"><i></i>${escapeHtml(status)}</span></div>
       <div class="detail-card">
         ${node ? `<div class="detail-node">${nodeFlag(node, 'flag flag-lg')}<div><h3>${escapeHtml(displayName(node))}</h3><p class="muted small">${escapeHtml(nodePlace(node))} · ${escapeHtml(node.outbound?.type?.toUpperCase() || '')}</p></div></div>
-        <div class="detail-metrics"><div><span>${escapeHtml(t('control.tcp'))}</span><strong class="${pingClass(node.ping)}">${!tcpTestApplicable(node) ? escapeHtml(t('control.tcpNotApplicable')) : node.availability === 'testing' ? escapeHtml(t('control.testing')) : pingLabel(node.ping)}</strong></div><div><span>${escapeHtml(t('control.viaProxy'))}</span><strong class="${pingClass(state.proxyPing)}">${state.proxyTesting ? escapeHtml(t('control.testing')) : pingLabel(state.proxyPing)}</strong></div></div>
+        <div class="detail-metrics"><div><span>${escapeHtml(t('control.tcp'))}</span><strong class="${pingClass(node.ping)}">${!tcpTestApplicable(node) ? escapeHtml(t('control.tcpNotApplicable')) : node.availability === 'testing' ? escapeHtml(t('control.testing')) : pingLabel(node.ping)}</strong></div>${ANDROID ? '' : `<div><span>${escapeHtml(t('control.viaProxy'))}</span><strong class="${pingClass(state.proxyPing)}">${state.proxyTesting ? escapeHtml(t('control.testing')) : pingLabel(state.proxyPing)}</strong></div>`}</div>
         ${reason ? `<div class="inline-warning">${escapeHtml(reason)}</div>` : ''}
-        <div class="detail-actions"><button class="button small" data-action="ping" ${!tcpTestApplicable(node) || node.availability === 'testing' || !capabilities.native || state.pingJob ? 'disabled' : ''}>${icon('activity', 14)}${escapeHtml(t('control.testTcp'))}</button><button class="button small" data-action="proxy-ping" ${state.connection !== 'connected' || state.proxyTesting || !capabilities.native ? 'disabled' : ''}>${escapeHtml(t('control.testProxy'))}</button><button class="button small" data-action="favorite" aria-pressed="${Boolean(node.favorite)}">${icon('star', 14)}${escapeHtml(node.favorite ? t('control.favoriteRemove') : t('control.favoriteAdd'))}</button><button class="button small danger" data-action="remove" ${busy() || state.connection === 'connected' ? 'disabled' : ''}>${icon('trash', 14)}${escapeHtml(t('control.delete'))}</button></div>` : `<div class="empty small"><span>${escapeHtml(t('control.noSelection'))}</span></div>`}
+        <div class="detail-actions"><button class="button small" data-action="ping" ${!tcpTestApplicable(node) || node.availability === 'testing' || !capabilities.native || state.pingJob ? 'disabled' : ''}>${icon('activity', 14)}${escapeHtml(t('control.testTcp'))}</button>${ANDROID ? '' : `<button class="button small" data-action="proxy-ping" ${state.connection !== 'connected' || state.proxyTesting || !capabilities.native ? 'disabled' : ''}>${escapeHtml(t('control.testProxy'))}</button>`}<button class="button small" data-action="favorite" aria-pressed="${Boolean(node.favorite)}">${icon('star', 14)}${escapeHtml(node.favorite ? t('control.favoriteRemove') : t('control.favoriteAdd'))}</button><button class="button small danger" data-action="remove" ${busy() || state.connection === 'connected' ? 'disabled' : ''}>${icon('trash', 14)}${escapeHtml(t('control.delete'))}</button></div>` : `<div class="empty small"><span>${escapeHtml(t('control.noSelection'))}</span></div>`}
       </div>
       ${activeDiffers ? `<div class="inline-note">${escapeHtml(t('control.currentlyConnected', { name: state.activeNode?.name || t('servers.serverFallback') }))}</div>` : ''}
       ${node?.source === 'subscription-retained' ? `<div class="inline-warning">${escapeHtml(t('control.notApplied'))}</div>` : ''}
-      ${state.connection === 'connected' && state.proxyCheckFailed ? `<div class="inline-warning">${escapeHtml(t('notice.proxyCheckFailedShort'))}</div>` : ''}
+      ${state.connection === 'connected' && state.proxyCheckFailed && !ANDROID ? `<div class="inline-warning">${escapeHtml(t('notice.proxyCheckFailedShort'))}</div>` : ''}
       <button class="connect-button ${state.connection === 'connected' ? 'danger' : 'primary'}" data-action="toggle" data-focus-key="detail-connect" ${toggleDisabled(node) ? 'disabled' : ''}>${icon('power', 16)}${escapeHtml(actionLabel())}</button>
       <div class="panel compact"><div class="kv"><span>${escapeHtml(t('control.time'))}</span><strong data-duration>${state.connection === 'connected' ? formatDuration() : '—'}</strong></div><div class="kv"><span>${escapeHtml(t('control.mode'))}</span><strong>${escapeHtml(routeTitle(state.connection === 'connected' ? state.activeRouteMode : state.routeMode))}</strong></div><div class="kv"><span>${escapeHtml(t('control.externalIp'))}</span><strong>${state.connection === 'connected' && !state.proxyCheckFailed ? escapeHtml(state.externalIp || '—') : '—'}</strong></div></div>
       ${state.connection === 'error' ? `<div class="error-box" role="alert">${escapeHtml(messageText(state.message))}</div>` : ''}
@@ -718,6 +732,10 @@ function settingsMarkup() {
   const dnsResult = state.dnsCheck
     ? `${escapeHtml(t(state.dnsCheck.ok ? 'settings.dnsCheckOk' : 'settings.dnsCheckFail', { server: state.dnsCheck.server || '', ip: state.dnsCheck.ip || '' }))}${state.dnsCheck.ok ? ` · ${escapeHtml(t('settings.dnsCheckPath', { path: t(`settings.dnsVia.${state.dnsCheck.via || 'bootstrap-ip'}`, { ip: state.dnsCheck.ip || '' }) }))}` : ''}`
     : '';
+  const androidDnsPanel = ANDROID ? `<div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.dnsProtectionTitle'))}</span></div>
+      <div class="setting"><div><strong>${escapeHtml(t('home.dnsProtection'))}</strong><small>${escapeHtml(t('settings.dnsProtectionAndroidHint'))}</small></div><span class="mono">${escapeHtml(dnsProtectionOn() ? t('settings.dnsProtectionEnabled') : t('settings.dnsProtectionDisabled'))}</span></div>
+      <div class="setting dns-check-row"><button class="button small" id="dns-check" ${state.dnsCheck?.running ? 'disabled' : ''}>${escapeHtml(t('settings.checkDns'))}</button><span class="dns-result" role="status">${dnsResult}</span></div>
+    </div>` : '';
   return `<section class="page narrow">
     <div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.general'))}</span></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.language'))}</strong><small>${escapeHtml(t('settings.languageHint'))}</small></div><select id="language" aria-label="${escapeHtml(t('settings.language'))}"><option value="ru" ${state.language === 'ru' ? 'selected' : ''}>${escapeHtml(t('settings.languageRu'))}</option><option value="en" ${state.language === 'en' ? 'selected' : ''}>${escapeHtml(t('settings.languageEn'))}</option></select></div>
@@ -734,9 +752,10 @@ function settingsMarkup() {
       <div class="setting"><div><strong>${escapeHtml(t('settings.storage'))}</strong><small>${escapeHtml(t('settings.storageHint', { count: state.servers.length, subs: state.subscriptions.length }))}</small></div><button class="button small danger" data-action="clear-data">${icon('trash', 14)}${escapeHtml(t('settings.clearData'))}</button></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.version'))}</strong><small>${escapeHtml(t('settings.versionHint'))}</small></div><span class="mono">${escapeHtml(VERSION)}</span></div>
     </div>
+    ${androidDnsPanel}
     ${ANDROID ? androidSettingsMarkup() : ''}
-    ${clientUpdateMarkup()}
-    <div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.automation'))}</span></div>
+    ${ANDROID ? '' : clientUpdateMarkup()}
+    ${ANDROID ? '' : `<div class="panel"><div class="panel-head"><span>${escapeHtml(t('settings.automation'))}</span></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.autostart'))}</strong><small>${escapeHtml(t('settings.autostartHint'))}</small></div><label class="switch"><input type="checkbox" id="settings-autostart" ${state.settings?.autostart ? 'checked' : ''}/><span></span></label></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.autoconnect'))}</strong><small>${escapeHtml(t('settings.autoconnectHint'))}</small></div><label class="switch"><input type="checkbox" id="settings-autoconnect" ${state.settings?.autoconnect ? 'checked' : ''}/><span></span></label></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.closeToTray'))}</strong><small>${escapeHtml(t('settings.closeToTrayHint'))}</small></div><label class="switch"><input type="checkbox" id="settings-close-to-tray" ${state.settings?.closeToTray ? 'checked' : ''}/><span></span></label></div>
@@ -744,7 +763,7 @@ function settingsMarkup() {
       <div class="setting"><div><strong>${escapeHtml(t('home.dnsProtection'))}</strong><small>${escapeHtml(t(`settings.dnsMode.${dnsMode}.desc`))}</small><small class="muted">${escapeHtml(t('home.dnsProtectionInfo'))}</small></div><label class="switch"><input type="checkbox" id="settings-dns-protection" data-toggle="dns-protection" aria-label="${escapeHtml(t('home.dnsProtection'))}" ${dnsMode === 'builtin' ? 'checked' : ''}/><span></span></label></div>
       <div class="setting dns-check-row"><button class="button small" id="dns-check" ${state.dnsCheck?.running ? 'disabled' : ''}>${escapeHtml(t('settings.checkDns'))}</button><span class="dns-result" role="status">${dnsResult}</span></div>
       <div class="setting"><div><strong>${escapeHtml(t('settings.failover'))}</strong></div><select id="failover-mode" aria-label="${escapeHtml(t('settings.failover'))}">${['country', 'any', 'never'].map((id) => `<option value="${id}" ${id === (state.settings?.failover || 'country') ? 'selected' : ''}>${escapeHtml(t(`settings.failoverMode.${id}`))}</option>`).join('')}</select></div>
-    </div>
+    </div>`}
   </section>`;
 }
 
@@ -786,7 +805,7 @@ function statsMarkup() {
   return `<section class="page"><div class="stat-grid">
     <div class="stat-card"><span>${escapeHtml(t('stats.state'))}</span><strong>${escapeHtml(statusInfo()[0])}</strong></div>
     <div class="stat-card"><span>${escapeHtml(t('stats.time'))}</span><strong data-duration>${state.connection === 'connected' ? formatDuration() : '—'}</strong></div>
-    <div class="stat-card"><span>${escapeHtml(t('stats.externalIp'))}</span><strong>${state.connection === 'connected' && !state.proxyCheckFailed ? escapeHtml(state.externalIp || '—') : '—'}</strong></div>
+    <div class="stat-card"><span>${escapeHtml(t(ANDROID ? 'stats.externalIpVpn' : 'stats.externalIp'))}</span><strong>${state.connection === 'connected' && !state.proxyCheckFailed ? escapeHtml(state.externalIp || '—') : '—'}</strong></div>
     <div class="stat-card"><span>${escapeHtml(t('stats.servers'))}</span><strong>${state.servers.length}</strong></div>
     <div class="stat-card"><span>${escapeHtml(t('stats.subscriptions'))}</span><strong>${state.subscriptions.length}</strong></div>
     <div class="stat-card"><span>${escapeHtml(t('stats.used'))}</span><strong>${totalUsed ? formatBytes(totalUsed) : '—'}</strong></div>
@@ -801,17 +820,18 @@ function logsMarkup() {
   return `<section class="page"><div class="panel">
     <div class="panel-head"><span>${escapeHtml(t('logs.title'))}</span><div class="head-actions"><label class="inline-check"><input type="checkbox" id="debug-mode" ${state.settings?.debug ? 'checked' : ''}/>${escapeHtml(t('logs.debug'))}</label><button class="button small" data-action="copy-logs">${icon('copy', 14)}${escapeHtml(t('logs.copy'))}</button><button class="button small" data-action="copy-diagnostics">${icon('copy', 14)}${escapeHtml(t('logs.copyDiagnostics'))}</button><button class="button small" data-action="refresh-logs">${icon('refresh', 14)}${escapeHtml(t('logs.refresh'))}</button></div></div>
     <p class="muted small">${escapeHtml(t('logs.debugHint'))}</p>
-    ${state.proxyWarning ? `<p class="warn-text">${escapeHtml(t('logs.proxyWarningLine', { text: state.proxyWarning }))}</p>` : ''}
-    <details class="diagnostics"><summary>${escapeHtml(t('logs.diagnostics'))}</summary><pre class="log-view small-log">${escapeHtml(state.proxyDiagnostics || t('logs.diagnosticsHint'))}</pre></details>
+    ${state.proxyWarning && !ANDROID ? `<p class="warn-text">${escapeHtml(t('logs.proxyWarningLine', { text: state.proxyWarning }))}</p>` : ''}
+    ${ANDROID ? '' : `<details class="diagnostics"><summary>${escapeHtml(t('logs.diagnostics'))}</summary><pre class="log-view small-log">${escapeHtml(state.proxyDiagnostics || t('logs.diagnosticsHint'))}</pre></details>`}
     <pre class="log-view">${escapeHtml(state.logs.join('\n') || t('logs.empty'))}</pre>
   </div></section>`;
 }
 
 function aboutMarkup() {
+  const body = ANDROID ? ['about.androidBody1', 'about.androidBody2', 'about.androidBody3'] : ['about.body1', 'about.body2', 'about.body3'];
   return `<section class="page narrow"><div class="panel about">
     <img class="about-mark" src="/potato-mark.png" alt=""/>
     <h2>KartoshkaVPN <span class="mono">${escapeHtml(VERSION)}</span></h2>
-    <p>${escapeHtml(t('about.body1'))}</p><p>${escapeHtml(t('about.body2'))}</p><p>${escapeHtml(t('about.body3'))}</p>
+    <p>${escapeHtml(t(body[0]))}</p><p>${escapeHtml(t(body[1]))}</p><p>${escapeHtml(t(body[2]))}</p>
     <div class="about-links"><a href="https://github.com/lifeisviolence-png/kartoshka-vpn" target="_blank" rel="noreferrer">${icon('link', 14)} GitHub</a><span class="muted small">${escapeHtml(t('about.licenses'))}</span></div>
   </div></section>`;
 }
@@ -1606,6 +1626,8 @@ async function startSelected(node) {
       : buildXrayConfig(pool.length > 1 ? pool : [snapshotNode], snapshotNode.id, route, state.routing?.profile || null, { ...sharedOptions, dns: dnsProtectionOn() ? 'builtin' : 'system' });
     const androidSplit = ['include', 'exclude'].includes(state.settings?.androidSplit) ? state.settings.androidSplit : 'off';
     const androidPackages = Array.isArray(state.settings?.androidPackages) ? state.settings.androidPackages : [];
+    if (ANDROID) { setMessage('state.consentWaiting'); render(); }
+    if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
     const result = await desktopBridge.connect({
       config,
       debug: Boolean(state.settings?.debug),
@@ -1619,35 +1641,20 @@ async function startSelected(node) {
         autoMode: pool.length > 1
       } : {})
     });
-    if (result?.consentRequired) {
-      // VpnService.prepare() shows a system dialog. The plugin starts the
-      // tunnel from onResume() after the user allows it; wait for that instead
-      // of leaving the UI idle while a VPN is already coming up.
-      state.connection = 'connecting';
-      setMessage('state.consentWaiting');
+    if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
+    if (ANDROID && result?.consentDenied) {
+      state.connection = 'idle';
+      setMessage('state.consentDenied');
       render();
-      let approved = false;
-      for (let attempt = 0; attempt < 360; attempt += 1) {
-        await sleep(250);
-        if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
-        const consentStatus = await desktopBridge.status();
-        if (consentStatus?.running) { approved = true; break; }
-        if (consentStatus?.message) {
-          throw Object.assign(new Error('androidStart'), { code: 'androidStart', params: { error: consentStatus.message } });
-        }
-      }
-      if (!approved) {
-        state.connection = 'idle';
-        setMessage('state.consentDenied');
-        render();
-        return;
-      }
+      return;
     }
     if (result?.ok === false) throw Object.assign(new Error('coreLaunch'), { code: 'coreLaunch', params: { error: coreErrorText(result.error) } });
     if (ANDROID) {
+      setMessage('state.checkingVpn'); render();
       let status = await desktopBridge.status();
-      for (let attempt = 0; attempt < 24 && !status?.running && !status?.message; attempt += 1) {
+      for (let attempt = 0; attempt < 60 && !status?.running && !status?.message; attempt += 1) {
         await sleep(250);
+        if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
         status = await desktopBridge.status();
       }
       if (!status?.running) {
@@ -1672,8 +1679,9 @@ async function startSelected(node) {
     void pingProxy();
     latencyTimer = setInterval(() => { if (state.connection === 'connected' && !state.proxyTesting) void pingProxy(); }, 15000);
   } catch (error) {
+    if (operation !== operationSequence) return;
     // Even a failed launch may have changed system proxy settings; cleanup is mandatory.
-    state.connection = 'disconnecting'; setMessage('state.restoringProxy'); render();
+    state.connection = 'disconnecting'; setMessage(ANDROID ? 'state.stoppingVpn' : 'state.restoringProxy'); render();
     let cleanupError = '';
     try { await stopProxy(); } catch (cleanup) { cleanupError = errorText(cleanup); }
     resetSession(); state.cleanupNeeded = Boolean(cleanupError); state.connection = 'error';
@@ -1685,6 +1693,14 @@ async function startSelected(node) {
   }
 }
 async function toggleConnection() {
+  if (ANDROID && state.connection === 'connecting') {
+    ++operationSequence;
+    state.connection = 'disconnecting'; setMessage('state.stoppingVpn'); render();
+    try { await stopProxy(); resetSession(); state.connection = 'idle'; setMessage('state.consentDenied'); }
+    catch (error) { state.connection = 'error'; state.message = { key: 'raw', params: { text: errorText(error) } }; }
+    render();
+    return;
+  }
   if (busy()) return;
   if (state.cleanupNeeded || state.connection === 'connected') {
     if (await stopCurrent()) {
@@ -1776,7 +1792,7 @@ async function checkDns() {
   render();
   try {
     const results = await desktopBridge.dnsCheck(['example.com', 'cloudflare.com', 'yandex.ru']);
-    const hit = (results || []).find((item) => item?.source === 'doh' || item?.source === 'cache');
+    const hit = (results || []).find((item) => item?.protected === true && (item?.source === 'doh' || item?.source === 'cache'));
     state.dnsCheck = hit ? { ok: true, server: hit.server, ip: hit.server_ip || '', via: hit.via || 'bootstrap-ip' } : { ok: false };
   } catch { state.dnsCheck = { ok: false }; }
   render();
@@ -1824,6 +1840,23 @@ function handleProxyExit(message) {
     if (await stopCurrent('state.restoringAfterXray')) { state.connection = 'error'; state.message = { key: 'raw', params: { text: detail } }; render(); }
     else { state.message = { key: 'raw', params: { text: `${detail}. ${messageText(state.message)}` } }; render(); }
   })();
+}
+
+let androidStatusBusy = false;
+async function refreshAndroidTunnel() {
+  if (!ANDROID || androidStatusBusy || state.connection !== 'connected') return;
+  androidStatusBusy = true;
+  try {
+    const status = await desktopBridge.status();
+    if (state.connection !== 'connected') return;
+    if (!status?.running) {
+      resetSession();
+      state.connection = status?.message ? 'error' : 'idle';
+      state.message = status?.message ? { key: 'raw', params: { text: status.message } } : { key: 'state.stopped', params: {} };
+      render();
+    }
+  } catch (error) { appendLocalLog(errorText(error)); }
+  finally { androidStatusBusy = false; }
 }
 
 render();
@@ -1887,9 +1920,10 @@ void (async () => {
 })();
 if (typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', () => {
-    if (ANDROID && !document.hidden) void refreshAndroidInfo();
+    if (ANDROID && !document.hidden) { void refreshAndroidInfo(); void refreshAndroidTunnel(); }
   });
 }
+window.setInterval(() => { void refreshAndroidTunnel(); }, 2000);
 window.setInterval(() => { if (state.connection === 'connected') document.querySelectorAll('[data-duration]').forEach((item) => { item.textContent = formatDuration(); }); }, 1000);
 
 // Test hooks: the regression suite evaluates this file without a browser and
