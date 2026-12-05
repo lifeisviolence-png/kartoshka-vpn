@@ -613,8 +613,9 @@ select:disabled { opacity: 0.5; }
   html[data-platform="android"] .modal-actions { display: grid; grid-template-columns: 1fr 1.4fr; }
   html[data-platform="android"] .modal-actions .button { min-height: 50px; border-radius: 14px; }
   html[data-platform="android"] .footer-note { display: none; }
-  html[data-platform="android"] .mobile-dock { margin: 8px -16px 0; padding-left: 16px; padding-right: 16px; }
-  html[data-platform="android"] .mobile-dock { bottom: calc(72px + env(safe-area-inset-bottom)); border: 1px solid rgba(194, 141, 255, .16); border-radius: 18px; background: #241735; }
+  html[data-platform="android"] .mobile-dock { position: static; bottom: auto; margin: 0 16px 20px; padding: 14px; max-width: calc(100% - 32px); z-index: auto; border: 1px solid rgba(194, 141, 255, .16); border-radius: 18px; background: #241735; backdrop-filter: none; }
+  html[data-platform="android"] .detail-column .connect-button { display: flex; }
+  html[data-platform="android"] .setting input[type="url"], html[data-platform="android"] .setting input[type="text"] { width: 100%; min-width: 0; background: #100d19; border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
   html[data-platform="android"] .notice { margin: 8px 16px 0; border-radius: 14px; }
   html[data-platform="android"] .setting { min-height: 58px; padding: 13px 0; }
   html[data-platform="android"] .setting strong { font-size: 14px; }

@@ -355,11 +355,13 @@ function statusInfo() {
 function actionLabel() {
   if (state.cleanupNeeded) return t('action.retryDisconnect');
   if (state.connection === 'connected') return t('action.disconnect');
+  if (ANDROID && state.connection === 'connecting') return t('action.cancelConnect');
   if (state.connection === 'connecting') return t('action.connecting');
   if (state.connection === 'disconnecting') return t('action.disconnecting');
   return t('action.connect');
 }
 function toggleDisabled(node) {
+  if (ANDROID && state.connection === 'connecting') return false;
   return busy() || (!state.cleanupNeeded && state.connection !== 'connected' && ((!state.bridgeReady && capabilities.native) || !node || Boolean(unsupportedReason(node))));
 }
 function scheduleRender() {
@@ -421,6 +423,8 @@ function shellMarkup() {
 
 function dockMarkup(node) {
   if (!node || !['home', 'servers'].includes(state.activeNav)) return '';
+  // Home already has a full connect card. Never cover it with a second bar.
+  if (ANDROID && state.activeNav === 'home') return '';
   const [status, , statusClass] = statusInfo();
   return `<div class="mobile-dock" role="region" aria-label="${escapeHtml(t('control.selected'))}">
     ${nodeFlag(node, 'flag')}
@@ -1616,6 +1620,8 @@ async function startSelected(node) {
       : buildXrayConfig(pool.length > 1 ? pool : [snapshotNode], snapshotNode.id, route, state.routing?.profile || null, { ...sharedOptions, dns: dnsProtectionOn() ? 'builtin' : 'system' });
     const androidSplit = ['include', 'exclude'].includes(state.settings?.androidSplit) ? state.settings.androidSplit : 'off';
     const androidPackages = Array.isArray(state.settings?.androidPackages) ? state.settings.androidPackages : [];
+    if (ANDROID) { setMessage('state.consentWaiting'); render(); }
+    if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
     const result = await desktopBridge.connect({
       config,
       debug: Boolean(state.settings?.debug),
@@ -1629,35 +1635,20 @@ async function startSelected(node) {
         autoMode: pool.length > 1
       } : {})
     });
-    if (result?.consentRequired) {
-      // VpnService.prepare() shows a system dialog. The plugin starts the
-      // tunnel from onResume() after the user allows it; wait for that instead
-      // of leaving the UI idle while a VPN is already coming up.
-      state.connection = 'connecting';
-      setMessage('state.consentWaiting');
+    if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
+    if (ANDROID && result?.consentDenied) {
+      state.connection = 'idle';
+      setMessage('state.consentDenied');
       render();
-      let approved = false;
-      for (let attempt = 0; attempt < 360; attempt += 1) {
-        await sleep(250);
-        if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
-        const consentStatus = await desktopBridge.status();
-        if (consentStatus?.running) { approved = true; break; }
-        if (consentStatus?.message) {
-          throw Object.assign(new Error('androidStart'), { code: 'androidStart', params: { error: consentStatus.message } });
-        }
-      }
-      if (!approved) {
-        state.connection = 'idle';
-        setMessage('state.consentDenied');
-        render();
-        return;
-      }
+      return;
     }
     if (result?.ok === false) throw Object.assign(new Error('coreLaunch'), { code: 'coreLaunch', params: { error: coreErrorText(result.error) } });
     if (ANDROID) {
+      setMessage('state.checkingVpn'); render();
       let status = await desktopBridge.status();
-      for (let attempt = 0; attempt < 24 && !status?.running && !status?.message; attempt += 1) {
+      for (let attempt = 0; attempt < 60 && !status?.running && !status?.message; attempt += 1) {
         await sleep(250);
+        if (operation !== operationSequence || exitSequence !== exitsAtStart) return;
         status = await desktopBridge.status();
       }
       if (!status?.running) {
@@ -1682,8 +1673,9 @@ async function startSelected(node) {
     void pingProxy();
     latencyTimer = setInterval(() => { if (state.connection === 'connected' && !state.proxyTesting) void pingProxy(); }, 15000);
   } catch (error) {
+    if (operation !== operationSequence) return;
     // Even a failed launch may have changed system proxy settings; cleanup is mandatory.
-    state.connection = 'disconnecting'; setMessage('state.restoringProxy'); render();
+    state.connection = 'disconnecting'; setMessage(ANDROID ? 'state.stoppingVpn' : 'state.restoringProxy'); render();
     let cleanupError = '';
     try { await stopProxy(); } catch (cleanup) { cleanupError = errorText(cleanup); }
     resetSession(); state.cleanupNeeded = Boolean(cleanupError); state.connection = 'error';
@@ -1695,6 +1687,14 @@ async function startSelected(node) {
   }
 }
 async function toggleConnection() {
+  if (ANDROID && state.connection === 'connecting') {
+    ++operationSequence;
+    state.connection = 'disconnecting'; setMessage('state.stoppingVpn'); render();
+    try { await stopProxy(); resetSession(); state.connection = 'idle'; setMessage('state.consentDenied'); }
+    catch (error) { state.connection = 'error'; state.message = { key: 'raw', params: { text: errorText(error) } }; }
+    render();
+    return;
+  }
   if (busy()) return;
   if (state.cleanupNeeded || state.connection === 'connected') {
     if (await stopCurrent()) {
@@ -1836,6 +1836,23 @@ function handleProxyExit(message) {
   })();
 }
 
+let androidStatusBusy = false;
+async function refreshAndroidTunnel() {
+  if (!ANDROID || androidStatusBusy || state.connection !== 'connected') return;
+  androidStatusBusy = true;
+  try {
+    const status = await desktopBridge.status();
+    if (state.connection !== 'connected') return;
+    if (!status?.running) {
+      resetSession();
+      state.connection = status?.message ? 'error' : 'idle';
+      state.message = status?.message ? { key: 'raw', params: { text: status.message } } : { key: 'state.stopped', params: {} };
+      render();
+    }
+  } catch (error) { appendLocalLog(errorText(error)); }
+  finally { androidStatusBusy = false; }
+}
+
 render();
 bootstrapSecureStorage();
 void (async () => {
@@ -1897,9 +1914,10 @@ void (async () => {
 })();
 if (typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', () => {
-    if (ANDROID && !document.hidden) void refreshAndroidInfo();
+    if (ANDROID && !document.hidden) { void refreshAndroidInfo(); void refreshAndroidTunnel(); }
   });
 }
+window.setInterval(() => { void refreshAndroidTunnel(); }, 2000);
 window.setInterval(() => { if (state.connection === 'connected') document.querySelectorAll('[data-duration]').forEach((item) => { item.textContent = formatDuration(); }); }, 1000);
 
 // Test hooks: the regression suite evaluates this file without a browser and

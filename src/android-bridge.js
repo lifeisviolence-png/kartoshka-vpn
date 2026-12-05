@@ -1,7 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { t } from './i18n.js';
 
-const plugin = (command, args = {}) => invoke(`plugin:vpn|${command}`, args);
+const plugin = (command, args = {}) => {
+  let timer;
+  const timeoutMs = command === 'android_connect' ? 65000 : 10000;
+  return Promise.race([
+    invoke(`plugin:vpn|${command}`, args),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(t('bridge.androidTimeout'))), timeoutMs); })
+  ]).finally(() => clearTimeout(timer));
+};
 
 /**
  * Android side of the bridge. It talks only to tauri-plugin-vpn: the service
@@ -101,7 +108,10 @@ export const androidBridge = {
   async pingNode() { return null; },
   async probeNodeLatency() { return null; },
   async lookupCountries() { return []; },
-  async proxyLatency() { return null; },
+  async proxyLatency() {
+    const status = await plugin('status');
+    return status?.running && Number.isFinite(status.latencyMs) ? status.latencyMs : null;
+  },
   // An external-IP probe would need a separate request path. Phase 1 uses the
   // service status instead; the UI must not claim an external IP.
   async probeInternet() { return null; },

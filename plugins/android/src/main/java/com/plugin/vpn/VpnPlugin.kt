@@ -10,11 +10,15 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -56,6 +60,17 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private var pendingConnect: ConnectArgs? = null
+    private var pendingInvoke: Invoke? = null
+    private val consentHandler = Handler(Looper.getMainLooper())
+    private val consentTimeout = Runnable { cancelPendingConsent() }
+
+    private fun cancelPendingConsent() {
+        val call = pendingInvoke
+        pendingConnect = null
+        pendingInvoke = null
+        consentHandler.removeCallbacks(consentTimeout)
+        call?.resolve(statusObject().put("consentDenied", true))
+    }
 
     override fun load(webView: WebView) {
         if ((activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -67,13 +82,22 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         // production connects only after an explicit UI/tile/shortcut action.
     }
 
-    override fun onResume(activity: AppCompatActivity) {
-        // Resume is allowed to finish a consent flow that the user started
-        // explicitly. It never starts a tunnel on a cold app launch.
-        val pending = pendingConnect ?: return
-        if (VpnService.prepare(activity) != null) return
+    @ActivityCallback
+    fun vpnConsentResult(invoke: Invoke, result: ActivityResult) {
+        // The invocation may already have been cancelled or timed out.
+        if (pendingInvoke !== invoke) return
+        val args = pendingConnect
         pendingConnect = null
-        startTunnel(pending)
+        pendingInvoke = null
+        consentHandler.removeCallbacks(consentTimeout)
+        if (result.resultCode != Activity.RESULT_OK || VpnService.prepare(activity) != null || args == null) {
+            Log.i(TAG, "VPN consent denied or cancelled")
+            invoke.resolve(statusObject().put("consentDenied", true))
+            return
+        }
+        Log.i(TAG, "VPN consent granted")
+        startTunnel(args)
+        invoke.resolve(statusObject())
     }
 
     @Command
@@ -90,11 +114,19 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val consent = VpnService.prepare(activity)
         if (consent != null) {
+            cancelPendingConsent()
             pendingConnect = args
-            activity.startActivity(consent)
-            val result = statusObject()
-            result.put("consentRequired", true)
-            invoke.resolve(result)
+            pendingInvoke = invoke
+            try {
+                // startActivity() loses the calling package and the Android
+                // VPN dialog closes without granting permission.
+                startActivityForResult(invoke, consent, "vpnConsentResult")
+                consentHandler.postDelayed(consentTimeout, 60_000)
+            } catch (error: Throwable) {
+                pendingConnect = null
+                pendingInvoke = null
+                invoke.reject(error.message ?: "VPN consent dialog unavailable")
+            }
             return
         }
         startTunnel(args)
@@ -103,6 +135,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun disconnect(invoke: Invoke) {
+        cancelPendingConsent()
         try {
             val intent = Intent(activity, KartoshkaVpnService::class.java)
                 .setAction(KartoshkaVpnService.ACTION_STOP)
@@ -294,12 +327,14 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val result = JSObject()
         result.put("running", KartoshkaVpnService.running)
         result.put("message", KartoshkaVpnService.lastError)
+        KartoshkaVpnService.latencyMs?.let { result.put("latencyMs", it) }
         result.put("startedAt", KartoshkaVpnService.startedAt)
         result.put("country", KartoshkaVpnService.activeCountry ?: "")
         result.put("nodeLabel", KartoshkaVpnService.activeNodeLabel ?: "")
         result.put("autoMode", KartoshkaVpnService.activeAutoMode)
         result.put("configAvailable", KartoshkaVpnService.configAvailable || SecureConfigStore(activity).hasConfig())
-        result.put("consentRequired", false)
+        result.put("consentRequired", pendingConnect != null)
+        result.put("consentDenied", false)
         return result
     }
 

@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "kartoshka-vpn"
-version = "0.9.10"
+version = "0.10.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

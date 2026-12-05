@@ -43,6 +43,8 @@ public class ProbeActivity extends Activity {
             finish();
         } else if ("ping".equals(action)) {
             runTcpPing();
+        } else if ("http".equals(action)) {
+            runHttpProbe();
         } else {
             Log.i(TAG, "PROBE_IDLE");
             finish();
@@ -129,6 +131,36 @@ public class ProbeActivity extends Activity {
             }
             }
         }, "kpv-probe-tcp").start();
+    }
+
+    private void runHttpProbe() {
+        final String url = getIntent().getStringExtra("url");
+        new Thread(new Runnable() { public void run() {
+            java.net.HttpURLConnection connection = null;
+            try {
+                long started = System.nanoTime();
+                connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(12000);
+                connection.setRequestProperty("User-Agent", "KartoshkaVPN-E2E-Probe");
+                int status = connection.getResponseCode();
+                byte[] buffer = new byte[1024];
+                String body = "";
+                if (status == 200) {
+                    try (java.io.InputStream input = connection.getInputStream()) {
+                        int count = input.read(buffer);
+                        if (count > 0) body = new String(buffer, 0, count, StandardCharsets.UTF_8);
+                    }
+                }
+                long ms = (System.nanoTime() - started) / 1000000;
+                Log.i(TAG, "PROBE_HTTP status=" + status + " ms=" + ms + " body=" + body);
+            } catch (Throwable error) {
+                Log.e(TAG, "PROBE_HTTP_FAIL " + error.getClass().getSimpleName());
+            } finally {
+                if (connection != null) connection.disconnect();
+                runOnUiThread(new Runnable() { public void run() { finish(); } });
+            }
+        } }, "kpv-probe-http").start();
     }
 
     private static byte[] buildQuery(String name) throws Exception {

@@ -77,6 +77,10 @@ class KartoshkaVpnService : VpnService() {
             private set
 
         @Volatile
+        var latencyMs: Long? = null
+            private set
+
+        @Volatile
         var startedAt: Long = 0L
             private set
 
@@ -98,6 +102,7 @@ class KartoshkaVpnService : VpnService() {
 
         fun clearError() {
             lastError = null
+            latencyMs = null
         }
 
         fun setError(message: String?) {
@@ -122,6 +127,7 @@ class KartoshkaVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var coreStarted = false
     private var destroying = false
+    @Volatile private var stopRequested = false
     // Written by the restart thread and read by the main-thread health
     // runnable. Without @Volatile the main thread may keep seeing a stale
     // "restarting" value and defer health checks for minutes.
@@ -292,6 +298,7 @@ class KartoshkaVpnService : VpnService() {
                     Log.i(TAG, "start ignored: tunnel already running")
                     return START_STICKY
                 }
+                stopRequested = false
                 startForegroundNotification("Подключение…", null)
                 val config = intent.getStringExtra(EXTRA_CONFIG)
                 if (config.isNullOrBlank()) {
@@ -302,7 +309,12 @@ class KartoshkaVpnService : VpnService() {
                     Thread({ startTunnel(bundle) }, "kpv-start").start()
                 }
             }
-            ACTION_STOP -> stopTunnel()
+            ACTION_STOP -> {
+                stopRequested = true
+                // startTunnel holds a lock during the bounded network probe.
+                // Never wait for that lock on the Android main thread.
+                Thread({ stopTunnel() }, "kpv-stop").start()
+            }
             "android.net.VpnService" -> {
                 // AOSP Vpn.startAlwaysOnVpn() starts the service with this
                 // explicit action after boot, user unlock or package replace.
@@ -437,6 +449,11 @@ class KartoshkaVpnService : VpnService() {
             tun = pfd
 
             if (!startCore(xrayConfig, pfd)) error(lastError ?: "runXray failed")
+            // Starting Xray is not proof that the chosen server accepts traffic.
+            // Probe through its private HTTP inbound and the same proxy outbound
+            // before exposing running=true to the UI.
+            if (!probeCoreHttp()) error("Сервер не подтвердил передачу данных через VPN. Проверьте сервер, подписку или сеть.")
+            if (stopRequested) error("Подключение отменено")
             running = true
             startedAt = System.currentTimeMillis()
             restartAttempts = 0
@@ -899,11 +916,14 @@ class KartoshkaVpnService : VpnService() {
             val endpoint = endpoints[(start + offset) % endpoints.size]
             val host = endpoint.substringAfter("://").substringBefore('/')
             Log.i(TAG, "health probe start endpoint=$host")
+            val probeStarted = android.os.SystemClock.elapsedRealtime()
             if (probeHttpEndpoint(path, endpoint)) {
+                latencyMs = android.os.SystemClock.elapsedRealtime() - probeStarted
                 Log.i(TAG, "health probe ok endpoint=$host")
                 return true
             }
         }
+        latencyMs = null
         return false
     }
 

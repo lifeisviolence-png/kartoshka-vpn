@@ -18,6 +18,8 @@ pub struct TunnelStatus {
   pub running: bool,
   pub message: Option<String>,
   #[serde(default)]
+  pub latency_ms: Option<u64>,
+  #[serde(default)]
   pub started_at: Option<i64>,
   #[serde(default)]
   pub country: Option<String>,
@@ -27,6 +29,8 @@ pub struct TunnelStatus {
   pub config_available: bool,
   #[serde(default)]
   pub consent_required: bool,
+  #[serde(default)]
+  pub consent_denied: bool,
   #[serde(default)]
   pub auto_mode: bool,
 }
